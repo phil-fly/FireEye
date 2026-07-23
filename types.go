@@ -48,9 +48,30 @@ const (
 	PriorityHighMax   Priority = 100 // maximum high-priority value
 )
 
-// Legacy priority aliases.
-const (
-	Low    Priority = PriorityLow
-	Middle Priority = PriorityMedium
-	High   Priority = PriorityHigh
-)
+// DetectionOptions controls one detection operation.
+type DetectionOptions struct {
+	// SensitiveFieldsMatchByPresence makes a sensitive field predicate match
+	// when the field exists, without comparing its configured values.
+	SensitiveFieldsMatchByPresence bool
+}
+
+// IndexStats is a read-only snapshot of the engine's match index.
+type IndexStats struct {
+	RuleCount        int                        `json:"rule_count"`
+	DefaultRuleCount int                        `json:"default_rule_count"`
+	Fields           map[string]FieldIndexStats `json:"fields"`
+	HotRules         []RuleHitStats             `json:"hot_rules"`
+}
+
+// FieldIndexStats describes the index entries for one event field.
+type FieldIndexStats struct {
+	ExactMatchRules int `json:"exact_match_rules"`
+	RegexpRules     int `json:"regexp_rules"`
+	ScanRules       int `json:"scan_rules"`
+}
+
+// RuleHitStats reports one rule's in-process match count.
+type RuleHitStats struct {
+	RuleID string `json:"rule_id"`
+	Count  int64  `json:"count"`
+}

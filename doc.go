@@ -2,6 +2,7 @@
 // string-valued event fields.
 //
 // Callers own all behavior after detection, including alerting, blocking,
-// routing, and response generation. Rules can be supplied in memory, loaded
-// from a directory, or provided through the RuleProvider interface.
+// routing, and response generation. The root package owns rule preparation,
+// indexing, matching, and the RuleProvider contract. Filesystem, HTTP, and
+// watcher adapters live in rulefile, httpfields, and rulewatch respectively.
 package fireeye

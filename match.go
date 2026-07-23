@@ -4,16 +4,12 @@ import (
 	"strings"
 
 	"github.com/dlclark/regexp2"
-	log "github.com/sirupsen/logrus"
 )
 
-// Match evaluates a threat rule against event data.
-func (t *ThreatRule) Match(val map[string]string, sensitivityMode bool) bool {
+func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
 	if !t.Enabled {
 		return false
 	}
-	log.Debugf("matching rule: id=%s title=%s require_all=%v groups=%d", t.ID, t.Title, t.RequireAll, len(t.Groups))
-
 	if len(t.Groups) == 0 {
 		logic := GroupLogicOR
 		if t.RequireAll {
@@ -79,7 +75,6 @@ func verifyOK(rule Rule, ruleValue any, data string) bool {
 		}
 
 	default:
-		log.Infof("unknown match type=%v data=%v", rule.Type, rule.Values)
 	}
 
 	return false
@@ -129,11 +124,6 @@ func verifyRange(rule Rule, data string, sensitivityMode bool) bool {
 	return rule.Negate
 }
 
-// MatchAnd applies AND matching semantics.
-func (t *ThreatRule) MatchAnd(val map[string]string, sensitivityMode bool) bool {
-	return matchRuleSet(t.Rules, GroupLogicAND, val, sensitivityMode)
-}
-
 func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string, sensitivityMode bool) bool {
 	if logic == GroupLogicAND {
 		for rk, rV := range rules {
@@ -178,9 +168,4 @@ func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool)
 		}
 	}
 	return false
-}
-
-// MatchOr applies OR matching semantics.
-func (t *ThreatRule) MatchOr(val map[string]string, sensitivityMode bool) bool {
-	return matchRuleSet(t.Rules, GroupLogicOR, val, sensitivityMode)
 }

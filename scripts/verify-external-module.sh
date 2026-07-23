@@ -23,6 +23,9 @@ import (
 	"fmt"
 
 	fireeye "github.com/phil-fly/FireEye"
+	"github.com/phil-fly/FireEye/httpfields"
+	"github.com/phil-fly/FireEye/rulefile"
+	"github.com/phil-fly/FireEye/rulewatch"
 )
 
 func main() {
@@ -62,15 +65,24 @@ rules:
 		panic(err)
 	}
 
-	result := engine.Detect(map[string]string{"Path": "/admin/login"}, false)
+	event, err := httpfields.Parse("GET /admin/login HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	if err != nil {
+		panic(err)
+	}
+	if !rulefile.IsRuleFile("rule.yml") {
+		panic("rulefile adapter rejected a supported extension")
+	}
+	_ = rulewatch.Options{}
+
+	result := engine.Detect(event)
 	if !result.Matched || result.RuleID != "external-consumer-check" {
 		panic(fmt.Sprintf("unexpected detection result: matched=%t rule_id=%q", result.Matched, result.RuleID))
 	}
-	if stats := engine.RuleTreeStats(); stats == nil || stats["rule_count"] != 1 {
+	if stats := engine.IndexStats(); stats.RuleCount != 1 {
 		panic(fmt.Sprintf("unexpected rule tree stats: %#v", stats))
 	}
-	engine.RebuildRuleIndex()
-	if result := engine.Detect(map[string]string{"Path": "/admin/login"}, false); !result.Matched {
+	engine.RebuildIndex()
+	if result := engine.Detect(map[string]string{"Path": "/admin/login"}); !result.Matched {
 		panic("detection failed after index rebuild")
 	}
 	fmt.Println(result.RuleID)

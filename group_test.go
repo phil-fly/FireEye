@@ -2,10 +2,12 @@ package fireeye
 
 import (
 	"encoding/json"
-	"path/filepath"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestThreatRuleGroupsPreserveAlternativeFieldRelationships(t *testing.T) {
@@ -41,7 +43,7 @@ func TestThreatRuleGroupsPreserveAlternativeFieldRelationships(t *testing.T) {
 		{"Method": "GET", "Path": "/first"},
 		{"Method": "POST", "Path": "/second"},
 	} {
-		if detection := engine.Detect(event, false); !detection.Matched || detection.RuleID != rule.ID {
+		if detection := engine.Detect(event); !detection.Matched || detection.RuleID != rule.ID {
 			t.Fatalf("expected group to match event=%v detection=%+v", event, detection)
 		}
 	}
@@ -49,16 +51,13 @@ func TestThreatRuleGroupsPreserveAlternativeFieldRelationships(t *testing.T) {
 		{"Method": "GET", "Path": "/second"},
 		{"Method": "POST", "Path": "/first"},
 	} {
-		if detection := engine.Detect(event, false); detection.Matched {
+		if detection := engine.Detect(event); detection.Matched {
 			t.Fatalf("expected group boundaries to reject cross-product event=%v", event)
 		}
 	}
 
-	if stats := engine.RuleTreeStats(); stats["rule_count"].(int) != 1 {
+	if stats := engine.IndexStats(); stats.RuleCount != 1 {
 		t.Fatalf("expected groups to count as one parent rule, got %+v", stats)
-	}
-	if summary := engine.RulesJSON(); !strings.Contains(summary, `"total": 1`) {
-		t.Fatalf("expected one managed rule in summary, got %s", summary)
 	}
 }
 
@@ -77,10 +76,10 @@ func TestRuleGroupORLogic(t *testing.T) {
 	if err := rule.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if !rule.Match(map[string]string{"Method": "POST", "Path": "/second"}, false) {
+	if !rule.match(map[string]string{"Method": "POST", "Path": "/second"}, false) {
 		t.Fatal("expected one field in an OR group to match")
 	}
-	if rule.Match(map[string]string{"Method": "POST", "Path": "/other"}, false) {
+	if rule.match(map[string]string{"Method": "POST", "Path": "/other"}, false) {
 		t.Fatal("expected OR group to miss when every field misses")
 	}
 }
@@ -115,7 +114,7 @@ func TestRuleGroupSupportsAllPublicMatchers(t *testing.T) {
 			if err := engine.UpsertRule(rule, LoadOptions{}); err != nil {
 				t.Fatalf("UpsertRule: %v", err)
 			}
-			if detection := engine.Detect(map[string]string{"Field": "value"}, false); !detection.Matched || detection.RuleID != rule.ID {
+			if detection := engine.Detect(map[string]string{"Field": "value"}); !detection.Matched || detection.RuleID != rule.ID {
 				t.Fatalf("matcher %s did not match through a group: %+v", test.name, detection)
 			}
 		})
@@ -175,7 +174,9 @@ func TestRuleGroupReferencesExtractionAndCloneIsolation(t *testing.T) {
 	config := NewGlobalConfig()
 	config.Patterns["GROUP_PATH"] = `^/group/[0-9]+$`
 	config.RuleTemplates["group_path"] = Rule{Type: MatchRegexp, Values: []any{"${GROUP_PATH}"}}
-	engine.SetGlobalConfig(config)
+	if err := engine.ReplaceRules(RuleBundle{GlobalConfig: config}, LoadOptions{}); err != nil {
+		t.Fatalf("ReplaceRules config: %v", err)
+	}
 
 	rule := ThreatRule{
 		ID:       "group-reference",
@@ -203,17 +204,16 @@ func TestRuleGroupReferencesExtractionAndCloneIsolation(t *testing.T) {
 
 	rule.Groups[0].Rules["Path"] = Rule{Type: MatchString, Values: []any{"/mutated"}}
 	rule.Extraction["identifier"] = ExtractionNode{Field: "Body"}
-	detection := engine.Detect(map[string]string{"Path": "/group/42", "Body": "aGVsbG8="}, false)
+	detection := engine.Detect(map[string]string{"Path": "/group/42", "Body": "aGVsbG8="})
 	if !detection.Matched || detection.ExtractedFields["identifier"] != "42" {
 		t.Fatalf("expected cloned templates and extractionflow to match: %+v", detection)
 	}
-	if detection := engine.Detect(map[string]string{"Path": "/mutated", "Body": "aGVsbG8="}, false); detection.Matched {
+	if detection := engine.Detect(map[string]string{"Path": "/mutated", "Body": "aGVsbG8="}); detection.Matched {
 		t.Fatalf("caller mutation changed the prepared engine rule: %+v", detection)
 	}
 }
 
 func TestRuleGroupRoundTripPreservesContract(t *testing.T) {
-	filePath := filepath.Join(t.TempDir(), "groups.yml")
 	rule := ThreatRule{
 		ID:       "round-trip",
 		Enabled:  true,
@@ -234,13 +234,15 @@ func TestRuleGroupRoundTripPreservesContract(t *testing.T) {
 		EventType:   "Service Probing",
 		Expressions: []string{"group-contract"},
 	}
-	if err := SaveRuleToFile(rule, filePath); err != nil {
-		t.Fatalf("SaveRuleToFile: %v", err)
-	}
-	loaded, err := LoadRuleFile(filePath)
+	data, err := yaml.Marshal(rule)
 	if err != nil {
-		t.Fatalf("LoadRuleFile: %v", err)
+		t.Fatalf("Marshal: %v", err)
 	}
+	bundle, err := DecodeRuleBundle(data)
+	if err != nil {
+		t.Fatalf("DecodeRuleBundle: %v", err)
+	}
+	loaded := bundle.Rules[0]
 	if len(loaded.Groups) != 1 || loaded.Groups[0].Logic != GroupLogicOR ||
 		!reflect.DeepEqual(loaded.Meta, rule.Meta) || loaded.Priority != rule.Priority ||
 		loaded.Source != rule.Source || loaded.System != rule.System || loaded.Level != rule.Level ||
@@ -251,19 +253,24 @@ func TestRuleGroupRoundTripPreservesContract(t *testing.T) {
 }
 
 func TestPublicGroupExampleLoadsAndDetects(t *testing.T) {
-	rule, err := LoadRuleFile("examples/rules/multi-shape-web-request.yml")
+	data, err := os.ReadFile("examples/rules/multi-shape-web-request.yml")
 	if err != nil {
-		t.Fatalf("LoadRuleFile example: %v", err)
+		t.Fatalf("ReadFile example: %v", err)
 	}
+	bundle, err := DecodeRuleBundle(data)
+	if err != nil {
+		t.Fatalf("DecodeRuleBundle example: %v", err)
+	}
+	rule := bundle.Rules[0]
 	engine := NewEngine()
 	engine.SetPrimaryFields([]string{"Method", "Path"})
 	if err := engine.UpsertRule(rule, LoadOptions{}); err != nil {
 		t.Fatalf("UpsertRule example: %v", err)
 	}
-	if detection := engine.Detect(map[string]string{"Method": "POST", "Path": "/second"}, false); !detection.Matched || detection.RuleID != rule.ID {
+	if detection := engine.Detect(map[string]string{"Method": "POST", "Path": "/second"}); !detection.Matched || detection.RuleID != rule.ID {
 		t.Fatalf("example did not match its second group: %+v", detection)
 	}
-	if detection := engine.Detect(map[string]string{"Method": "GET", "Path": "/second"}, false); detection.Matched {
+	if detection := engine.Detect(map[string]string{"Method": "GET", "Path": "/second"}); detection.Matched {
 		t.Fatalf("example allowed a cross-group combination: %+v", detection)
 	}
 }
@@ -302,7 +309,7 @@ func TestExistsMatcherAndRequiredFieldPrefilter(t *testing.T) {
 			if err := engine.UpsertRule(rule, LoadOptions{}); err != nil {
 				t.Fatalf("UpsertRule: %v", err)
 			}
-			if got := engine.Detect(test.event, test.sensitive).Matched; got != test.matched {
+			if got := engine.DetectWithOptions(test.event, DetectionOptions{SensitiveFieldsMatchByPresence: test.sensitive}).Matched; got != test.matched {
 				t.Fatalf("matched=%v, want %v", got, test.matched)
 			}
 		})
@@ -324,7 +331,7 @@ func TestORGroupWithUnindexedAlternativeUsesDefaultIndex(t *testing.T) {
 	if err := engine.UpsertRule(rule, LoadOptions{}); err != nil {
 		t.Fatalf("UpsertRule: %v", err)
 	}
-	if detection := engine.Detect(map[string]string{"Other": "value"}, false); !detection.Matched {
+	if detection := engine.Detect(map[string]string{"Other": "value"}); !detection.Matched {
 		t.Fatalf("expected not-exists alternative to match through default index: %+v", detection)
 	}
 }
@@ -342,7 +349,7 @@ func TestCompoundORFieldIndexesEveryPrimaryAlternative(t *testing.T) {
 	}, LoadOptions{}); err != nil {
 		t.Fatalf("UpsertRule: %v", err)
 	}
-	if detection := engine.Detect(map[string]string{"FieldB": "match"}, false); !detection.Matched {
+	if detection := engine.Detect(map[string]string{"FieldB": "match"}); !detection.Matched {
 		t.Fatalf("expected compound matcher to use the second primary index: %+v", detection)
 	}
 }
@@ -355,7 +362,7 @@ func TestReplaceRulesRejectsInvalidSnapshotAtomically(t *testing.T) {
 		Priority: PriorityMedium,
 		Rules:    map[string]Rule{"Path": {Type: MatchString, Values: []any{"/stable"}}},
 	}
-	if err := engine.ReplaceRules(&RuleBundle{Rules: []ThreatRule{valid}}, LoadOptions{}); err != nil {
+	if err := engine.ReplaceRules(RuleBundle{Rules: []ThreatRule{valid}}, LoadOptions{}); err != nil {
 		t.Fatalf("load valid snapshot: %v", err)
 	}
 	invalid := ThreatRule{
@@ -364,10 +371,10 @@ func TestReplaceRulesRejectsInvalidSnapshotAtomically(t *testing.T) {
 		Priority: PriorityMedium,
 		Rules:    map[string]Rule{"Path": {Type: "unknown"}},
 	}
-	if err := engine.ReplaceRules(&RuleBundle{Rules: []ThreatRule{invalid}}, LoadOptions{}); err == nil {
+	if err := engine.ReplaceRules(RuleBundle{Rules: []ThreatRule{invalid}}, LoadOptions{}); err == nil {
 		t.Fatal("expected invalid replacement snapshot to fail")
 	}
-	if detection := engine.Detect(map[string]string{"Path": "/stable"}, false); !detection.Matched || detection.RuleID != valid.ID {
+	if detection := engine.Detect(map[string]string{"Path": "/stable"}); !detection.Matched || detection.RuleID != valid.ID {
 		t.Fatalf("invalid replacement changed the active snapshot: %+v", detection)
 	}
 }
@@ -403,7 +410,7 @@ func TestDecodeRuleBundleStrictPublicContract(t *testing.T) {
 	if err := engine.ReplaceRules(bundle, LoadOptions{}); err != nil {
 		t.Fatalf("ReplaceRules: %v", err)
 	}
-	detection := engine.Detect(map[string]string{"Method": "GET", "Path": "/decoded"}, false)
+	detection := engine.Detect(map[string]string{"Method": "GET", "Path": "/decoded"})
 	if !detection.Matched || detection.RuleID != "decoded-rule" || detection.Title != "Decoded rule" || !reflect.DeepEqual(detection.Tags, []string{"type.multi-shape"}) {
 		t.Fatalf("unexpected public detection result: %+v", detection)
 	}

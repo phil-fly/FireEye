@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	fireeye "github.com/phil-fly/FireEye"
+	"github.com/phil-fly/FireEye/httpfields"
+	"github.com/phil-fly/FireEye/rulefile"
 )
 
 func TestNormalizeExpressionProducesParseableHTTPEvents(t *testing.T) {
@@ -59,9 +61,9 @@ func TestNormalizeExpressionProducesParseableHTTPEvents(t *testing.T) {
 			if err != nil {
 				t.Fatalf("normalizeExpression: %v", err)
 			}
-			event, err := fireeye.RawHTTPToMap(normalized.rawRequest)
+			event, err := httpfields.Parse(normalized.rawRequest)
 			if err != nil {
-				t.Fatalf("RawHTTPToMap: %v\n%s", err, normalized.rawRequest)
+				t.Fatalf("parse HTTP request: %v\n%s", err, normalized.rawRequest)
 			}
 			if event["Method"] != test.wantMethod || event["Path"] != test.wantPath || event["RequestBody"] != test.wantBody {
 				t.Fatalf("unexpected event: %#v\nrequest:\n%s", event, normalized.rawRequest)
@@ -198,7 +200,7 @@ func expressionRule(id string, priority fireeye.Priority, path string, methods [
 func writeExpressionRule(t *testing.T, directory, name string, rule fireeye.ThreatRule, expressions []string) {
 	t.Helper()
 	rule.Expressions = expressions
-	if err := fireeye.SaveRuleToFile(rule, filepath.Join(directory, name)); err != nil {
-		t.Fatalf("SaveRuleToFile: %v", err)
+	if err := rulefile.WriteRule(filepath.Join(directory, name), rule); err != nil {
+		t.Fatalf("WriteRule: %v", err)
 	}
 }

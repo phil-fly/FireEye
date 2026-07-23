@@ -83,8 +83,9 @@ func TestThreatRuleExtractFieldsSupportsAllExtractionTypes(t *testing.T) {
 	}
 }
 
-func TestEngineRuleTreeStatsAndRebuildRuleIndex(t *testing.T) {
+func TestEngineIndexStatsAndRebuildIndex(t *testing.T) {
 	engine := fireeye.NewEngine()
+	engine.SetPrimaryFields([]string{"Path", "Method"})
 	rule := fireeye.ThreatRule{
 		ID:       "indexed-rule",
 		Enabled:  true,
@@ -97,11 +98,11 @@ func TestEngineRuleTreeStatsAndRebuildRuleIndex(t *testing.T) {
 		t.Fatalf("UpsertRule: %v", err)
 	}
 
-	assertIndexedRuleStats(t, engine.RuleTreeStats(), 1, "Path")
-	engine.RebuildRuleIndex()
-	assertIndexedRuleStats(t, engine.RuleTreeStats(), 1, "Path")
+	assertIndexedRuleStats(t, engine.IndexStats(), 1, "Path")
+	engine.RebuildIndex()
+	assertIndexedRuleStats(t, engine.IndexStats(), 1, "Path")
 
-	if result := engine.Detect(map[string]string{"Path": "/indexed"}, false); !result.Matched || result.RuleID != rule.ID {
+	if result := engine.Detect(map[string]string{"Path": "/indexed"}); !result.Matched || result.RuleID != rule.ID {
 		t.Fatalf("Detect after rebuild = %+v", result)
 	}
 
@@ -113,23 +114,19 @@ func TestEngineRuleTreeStatsAndRebuildRuleIndex(t *testing.T) {
 			"Method": {Type: fireeye.MatchString, Values: []any{"POST"}},
 		},
 	}
-	if err := engine.ReplaceRules(&fireeye.RuleBundle{Rules: []fireeye.ThreatRule{replacement}}, fireeye.LoadOptions{}); err != nil {
+	if err := engine.ReplaceRules(fireeye.RuleBundle{Rules: []fireeye.ThreatRule{replacement}}, fireeye.LoadOptions{}); err != nil {
 		t.Fatalf("ReplaceRules: %v", err)
 	}
-	assertIndexedRuleStats(t, engine.RuleTreeStats(), 1, "Method")
+	assertIndexedRuleStats(t, engine.IndexStats(), 1, "Method")
 }
 
-func assertIndexedRuleStats(t *testing.T, stats map[string]interface{}, wantRules int, field string) {
+func assertIndexedRuleStats(t *testing.T, stats fireeye.IndexStats, wantRules int, field string) {
 	t.Helper()
-	if stats == nil || stats["rule_count"] != wantRules {
+	if stats.RuleCount != wantRules {
 		t.Fatalf("rule tree stats = %#v, want rule_count %d", stats, wantRules)
 	}
-	fieldStats, ok := stats["field_stats"].(map[string]map[string]int)
-	if !ok {
-		t.Fatalf("field_stats type = %T", stats["field_stats"])
-	}
-	if _, ok := fieldStats[field]; !ok {
-		t.Fatalf("field_stats = %#v, want field %q", fieldStats, field)
+	if _, ok := stats.Fields[field]; !ok {
+		t.Fatalf("field_stats = %#v, want field %q", stats.Fields, field)
 	}
 }
 

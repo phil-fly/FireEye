@@ -2,84 +2,26 @@ package fireeye
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 )
 
 // LoadOptions controls rule loading behavior.
 type LoadOptions struct {
-	SkipSensitive bool
+	// SkipSensitiveRules excludes rules marked sensitive from the new snapshot.
+	SkipSensitiveRules bool
 }
 
 // RuleBundle contains a caller-provided rule snapshot.
 type RuleBundle struct {
 	GlobalConfig *GlobalConfig
 	Rules        []ThreatRule
-	LoadErrors   []error
 }
 
 // RuleProvider lets callers supply rules from any backing store.
 type RuleProvider interface {
-	Load(ctx context.Context) (*RuleBundle, error)
-}
-
-// DirectoryRuleProvider reads global config and rule files from a local directory.
-type DirectoryRuleProvider struct {
-	RuleDirectory string
-}
-
-// NewDirectoryRuleProvider creates a provider backed by a local rule directory.
-func NewDirectoryRuleProvider(ruleDirectory string) *DirectoryRuleProvider {
-	return &DirectoryRuleProvider{RuleDirectory: ruleDirectory}
-}
-
-// Load reads a rule snapshot from the configured directory.
-func (p *DirectoryRuleProvider) Load(ctx context.Context) (*RuleBundle, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if p == nil {
-		return nil, fmt.Errorf("rule provider is nil")
-	}
-	if p.RuleDirectory == "" {
-		return nil, fmt.Errorf("rule directory is not set")
-	}
-
-	globalConfig, err := LoadGlobalConfig(p.RuleDirectory)
-	if err != nil {
-		return nil, err
-	}
-
-	ruleFiles, err := listRuleFiles(p.RuleDirectory)
-	if err != nil {
-		return nil, err
-	}
-
-	rules := make([]ThreatRule, 0, len(ruleFiles))
-	loadErrors := make([]error, 0)
-	for _, ruleFilePath := range ruleFiles {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if isGlobalConfigFile(ruleFilePath) {
-			continue
-		}
-
-		ruleFile, err := LoadRawRuleFileBundle(ruleFilePath)
-		if err != nil {
-			loadErrors = append(loadErrors, fmt.Errorf("load rule file %s: %w", ruleFilePath, err))
-			continue
-		}
-		for _, rule := range ruleFile.Rules {
-			rule.Source = ruleFilePath
-			rules = append(rules, rule)
-		}
-	}
-
-	return &RuleBundle{
-		GlobalConfig: globalConfig,
-		Rules:        rules,
-		LoadErrors:   loadErrors,
-	}, nil
+	Load(ctx context.Context) (RuleBundle, error)
 }
 
 func cloneGlobalConfig(config *GlobalConfig) *GlobalConfig {
@@ -150,11 +92,21 @@ func cloneThreatRule(rule ThreatRule) ThreatRule {
 	return clone
 }
 
-func (t *Engine) prepareRuleDefinition(rule ThreatRule, globalConfig *GlobalConfig) (ThreatRule, error) {
+func prepareRuleDefinition(rule ThreatRule, globalConfig *GlobalConfig) (ThreatRule, error) {
 	prepared := cloneThreatRule(rule)
-	initializeRulePriorityAndEventType(&prepared)
+	if prepared.Priority == 0 {
+		if prepared.priorityExplicit {
+			return prepared, fmt.Errorf("priority must be between %d and %d", PriorityLowest, PriorityHighest)
+		}
+		prepared.Priority = PriorityMedium
+	} else if prepared.Priority < PriorityLowest || prepared.Priority > PriorityHighest {
+		return prepared, fmt.Errorf("priority must be between %d and %d", PriorityLowest, PriorityHighest)
+	}
 	if globalConfig != nil {
 		resolveRuleReferencesWithConfig(&prepared, globalConfig)
+	}
+	if err := validateResolvedVariables(&prepared); err != nil {
+		return prepared, err
 	}
 	if err := prepared.Validate(); err != nil {
 		return prepared, err
@@ -162,14 +114,13 @@ func (t *Engine) prepareRuleDefinition(rule ThreatRule, globalConfig *GlobalConf
 	return prepared, nil
 }
 
-func (t *Engine) buildRuleState(bundle *RuleBundle, opts LoadOptions) (*Engine, []error) {
-	working := NewEngine()
-	working.primaryFields = append([]string(nil), t.GetPrimaryFields()...)
+func buildRuleState(bundle RuleBundle, primaryFields []string, opts LoadOptions) (*engineState, []error) {
+	working := newEngineState(primaryFields)
 	working.globalConfig = cloneGlobalConfig(bundle.GlobalConfig)
 
-	loadErrors := append([]error(nil), bundle.LoadErrors...)
+	loadErrors := make([]error, 0)
 	for _, rawRule := range bundle.Rules {
-		preparedRule, err := t.prepareRuleDefinition(rawRule, working.globalConfig)
+		preparedRule, err := prepareRuleDefinition(rawRule, working.globalConfig)
 		if err != nil {
 			source := rawRule.Source
 			if source == "" {
@@ -178,20 +129,23 @@ func (t *Engine) buildRuleState(bundle *RuleBundle, opts LoadOptions) (*Engine, 
 			loadErrors = append(loadErrors, fmt.Errorf("prepare rule %s: %w", source, err))
 			continue
 		}
-		if opts.SkipSensitive && preparedRule.Sensitivity {
+		if opts.SkipSensitiveRules && preparedRule.Sensitivity {
 			continue
 		}
-		if err := working.addThreatRuleInternal(preparedRule); err != nil {
+		if err := working.addThreatRule(preparedRule); err != nil {
 			loadErrors = append(loadErrors, err)
 		}
 	}
 
-	working.rebuildRuleTreeLocked()
+	working.rebuildRuleTree()
 	return working, loadErrors
 }
 
 // LoadFromProvider loads rules from a caller-managed source.
 func (t *Engine) LoadFromProvider(ctx context.Context, provider RuleProvider, opts LoadOptions) error {
+	if ctx == nil {
+		return fmt.Errorf("load rules: context is nil")
+	}
 	if provider == nil {
 		return fmt.Errorf("rule provider is nil")
 	}
@@ -204,24 +158,28 @@ func (t *Engine) LoadFromProvider(ctx context.Context, provider RuleProvider, op
 }
 
 // ReplaceRules atomically replaces the in-memory rule snapshot.
-func (t *Engine) ReplaceRules(bundle *RuleBundle, opts LoadOptions) error {
-	if bundle == nil {
-		return fmt.Errorf("rule bundle is nil")
+func (t *Engine) ReplaceRules(bundle RuleBundle, opts LoadOptions) error {
+	current := t.stateSnapshot()
+	var primaryFields []string
+	if current != nil {
+		primaryFields = current.primaryFields
 	}
-
-	working, loadErrors := t.buildRuleState(bundle, opts)
+	working, loadErrors := buildRuleState(bundle, primaryFields, opts)
 	if len(loadErrors) > 0 {
-		return fmt.Errorf("some rules failed to load: %v", loadErrors)
+		return fmt.Errorf("rule snapshot is invalid: %w", errors.Join(loadErrors...))
 	}
 
 	t.mu.Lock()
-	t.ruleCachesByPriority = working.ruleCachesByPriority
-	t.priorityRuleCaches = working.priorityRuleCaches
-	t.globalConfig = working.globalConfig
-	t.ruleTree = working.ruleTree
+	var latestPrimaryFields []string
+	if t.state != nil {
+		latestPrimaryFields = t.state.primaryFields
+	}
+	if !slices.Equal(working.primaryFields, latestPrimaryFields) {
+		working.primaryFields = append([]string(nil), latestPrimaryFields...)
+		working.rebuildRuleTree()
+	}
+	t.state = working
 	t.mu.Unlock()
-
-	t.LogRuleStats()
 
 	return nil
 }
@@ -230,32 +188,36 @@ func (t *Engine) ReplaceRules(bundle *RuleBundle, opts LoadOptions) error {
 func (t *Engine) UpsertRule(rule ThreatRule, opts LoadOptions) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	next := t.state.clone()
 
-	preparedRule, err := t.prepareRuleDefinition(rule, t.globalConfig)
+	preparedRule, err := prepareRuleDefinition(rule, next.globalConfig)
 	if err != nil {
 		return err
 	}
-	if opts.SkipSensitive && preparedRule.Sensitivity {
+	if opts.SkipSensitiveRules && preparedRule.Sensitivity {
 		return nil
 	}
 
-	t.removeThreatRuleInternal(preparedRule.ID)
-	if err := t.addThreatRuleInternal(preparedRule); err != nil {
+	next.removeThreatRule(preparedRule.ID)
+	if err := next.addThreatRule(preparedRule); err != nil {
 		return err
 	}
-	t.rebuildRuleTreeLocked()
+	next.rebuildRuleTree()
+	t.state = next
 	return nil
 }
 
-// RemoveRule deletes one rule and rebuilds the rule tree.
+// RemoveRule deletes one rule and rebuilds the match index.
 func (t *Engine) RemoveRule(ruleID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	next := t.state.clone()
 
-	if !t.ruleIDExistsLocked(ruleID) {
+	if !next.ruleIDExists(ruleID) {
 		return false
 	}
-	t.removeThreatRuleInternal(ruleID)
-	t.rebuildRuleTreeLocked()
+	next.removeThreatRule(ruleID)
+	next.rebuildRuleTree()
+	t.state = next
 	return true
 }

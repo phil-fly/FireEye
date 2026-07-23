@@ -41,9 +41,9 @@ if err != nil {
 }
 
 result := engine.Detect(map[string]string{
-    "Method": "GET",
-    "Path":   "/admin/login",
-}, false)
+	"Method": "GET",
+	"Path":   "/admin/login",
+})
 ```
 
 ## Rule Sources
@@ -51,7 +51,7 @@ result := engine.Detect(map[string]string{
 Rules can be loaded from:
 
 - In-memory YAML or JSON via `DecodeRuleBundle` and `ReplaceRules`
-- A local rule directory via `SetRuleDirectory` and `LoadRules`
+- A local rule directory via `rulefile.DirectoryProvider`
 - A caller-managed `RuleProvider` via `LoadFromProvider`
 - Runtime updates via `UpsertRule` and `RemoveRule`
 
@@ -69,7 +69,23 @@ event := map[string]string{
 }
 ```
 
-For web traffic, `RawHTTPToMap` converts raw HTTP requests into the same K-V shape using fields such as `Method`, `URI`, `Path`, `RawQuery`, headers, form values, and `RequestBody`.
+For web traffic, `httpfields.Parse`, `httpfields.Read`, and
+`httpfields.FromRequest` convert HTTP requests into the same K-V shape using
+fields such as `Method`, `URI`, `Path`, `RawQuery`, headers, form values, and
+`RequestBody`.
+
+Directory-backed loading is explicit and keeps filesystem state out of Engine:
+
+```go
+provider := rulefile.NewDirectoryProvider("./rules")
+if err := engine.LoadFromProvider(ctx, provider, fireeye.LoadOptions{}); err != nil {
+    return err
+}
+```
+
+Use `rulewatch.Run(ctx, engine, provider, opts)` when the directory should be
+reloaded. It blocks until cancellation, debounces changes, and retains the last
+good engine snapshot when a reload fails.
 
 One logical rule may contain multiple `groups`. Groups are OR alternatives to
 each other. Each group must declare `logic: AND` or `logic: OR`, and every field
@@ -118,8 +134,10 @@ The stable business-facing API includes:
   constructing a detection result;
 - `Engine.Detect` and `Engine.DetectDetailed` as the only detection-result
   construction entry points;
-- `Engine.RuleTreeStats` for an index statistics snapshot and
-  `Engine.RebuildRuleIndex` for an explicit rebuild when operational tooling
+- `Engine.DetectWithOptions` and `Engine.DetectDetailedWithOptions` when
+  sensitive-field behavior should be explicit at the call site;
+- `Engine.IndexStats` for a typed index statistics snapshot and
+  `Engine.RebuildIndex` for an explicit rebuild when operational tooling
   needs one;
 - `ThreatRule.HasExplicitPriority` for checking whether decoded YAML or JSON
   supplied `priority`.
@@ -128,6 +146,11 @@ Indexes are maintained automatically by `NewEngine`, `UpsertRule`,
 `ReplaceRules`, `RemoveRule`, and primary-field updates. The rule tree,
 capability validators, extraction handler, detection-result builder, and the
 stored explicit-priority flag are implementation details.
+
+`DetectionOptions.SensitiveFieldsMatchByPresence` makes a sensitive field
+predicate match when that field exists without comparing configured values.
+`Detect(event)` uses normal value comparison. Call `DetectWithOptions` only
+when presence matching is required.
 
 ## Legacy Rule Migration
 
@@ -192,12 +215,10 @@ FireEye currently uses `v0.x` semantic versions. The documented core contract
 centers on `Engine`, `ThreatRule`, `RuleGroup`, `Rule`, `RuleBundle`, and
 `DetectionResult` plus the business-facing methods listed above.
 
-For `v0.1` source compatibility, `ValidateCapabilities`,
-`BuildDetectionResult`, `InitRuleTree`, and `GetRuleTree` remain deprecated
-wrappers. New code must use the stable semantic APIs. `PriorityExplicit` could
-not be retained without exposing mutable parser state; it is removed in the
-`v0.2.0` release and replaced by `HasExplicitPriority`. This breaking `v0.x`
-change is recorded in the changelog.
+`v0.2.0` intentionally removes the `v0.1` compatibility wrappers and moves
+HTTP, filesystem, and watcher behavior into focused subpackages. It also
+replaces mutable tree/cache exposure with typed snapshots. These breaking
+`v0.x` changes are recorded in the changelog.
 
 ## Security
 

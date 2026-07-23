@@ -2,11 +2,9 @@ package fireeye
 
 import (
 	"strings"
-
-	log "github.com/sirupsen/logrus"
 )
 
-func (tm *Engine) collectFieldCandidates(fieldNode *FieldNode, fieldValue string, tree *RuleTree) []rulePriorityPair {
+func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string, tree *ruleTree) []rulePriorityPair {
 	if fieldNode == nil {
 		return nil
 	}
@@ -15,7 +13,6 @@ func (tm *Engine) collectFieldCandidates(fieldNode *FieldNode, fieldValue string
 
 	if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
 		for _, rulePair := range valueNode.prioritizedRules {
-			rulePair.hotness = ruleHotness(tree.hitCounter, rulePair.ruleID)
 			candidatesByID[rulePair.ruleID] = rulePair
 		}
 	}
@@ -25,11 +22,10 @@ func (tm *Engine) collectFieldCandidates(fieldNode *FieldNode, fieldValue string
 		if err != nil || !matched {
 			continue
 		}
-		candidatesByID[regexNode.ruleID] = makeRulePriorityPair(tree.hitCounter, regexNode.ruleID, regexNode.rule, regexNode.priority)
+		candidatesByID[regexNode.ruleID] = makeRulePriorityPair(regexNode.ruleID, regexNode.rule, regexNode.priority)
 	}
 
 	for _, rulePair := range fieldNode.scanRules {
-		rulePair.hotness = ruleHotness(tree.hitCounter, rulePair.ruleID)
 		if _, exists := candidatesByID[rulePair.ruleID]; !exists {
 			candidatesByID[rulePair.ruleID] = rulePair
 		}
@@ -43,7 +39,7 @@ func (tm *Engine) collectFieldCandidates(fieldNode *FieldNode, fieldValue string
 	return candidates
 }
 
-func (tm *Engine) matchFieldNode(fieldName, sourceField, fieldValue string, fieldNode *FieldNode, event map[string]string, sensitivityMode bool, eventExistingFields map[string]bool, tree *RuleTree, cacheKey string, matchAttemptCount *int) (ThreatRule, bool) {
+func (tm *Engine) matchFieldNode(fieldName, sourceField, fieldValue string, fieldNode *fieldNode, event map[string]string, sensitivityMode bool, eventExistingFields map[string]bool, tree *ruleTree, cacheKey string, matchAttemptCount *int) (ThreatRule, bool) {
 	candidates := tm.collectFieldCandidates(fieldNode, fieldValue, tree)
 	for _, candidate := range candidates {
 		if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
@@ -51,10 +47,9 @@ func (tm *Engine) matchFieldNode(fieldName, sourceField, fieldValue string, fiel
 		}
 
 		*matchAttemptCount = *matchAttemptCount + 1
-		if candidate.rule.Match(event, sensitivityMode) {
+		if candidate.rule.match(event, sensitivityMode) {
 			tree.updateHitCount(candidate.ruleID)
 			tree.ruleCache.Store(cacheKey, candidate.rule)
-			log.Debugf("field %s (event field %s) matched: rule_id=%s", fieldName, sourceField, candidate.ruleID)
 			return candidate.rule, true
 		}
 	}
@@ -62,27 +57,19 @@ func (tm *Engine) matchFieldNode(fieldName, sourceField, fieldValue string, fiel
 	return ThreatRule{}, false
 }
 
-// TreeMatch matches event data through the rule tree.
-func (tm *Engine) TreeMatch(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int) {
-	tree := tm.currentRuleTree()
-	if tree == nil {
-		log.Warnf("rule tree is not initialized; match skipped")
+func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int) {
+	state := tm.stateSnapshot()
+	if state == nil || state.ruleTree == nil {
 		return ThreatRule{}, false, 0
 	}
-
-	tm.mu.RLock()
-	primaryFields := append([]string(nil), tm.primaryFields...)
-	tm.mu.RUnlock()
+	tree := state.ruleTree
+	primaryFields := state.primaryFields
 
 	cacheKey := generateCacheKey(event, sensitivityMode)
 	if cachedRule, found := tree.ruleCache.Get(cacheKey); found {
 		tree.updateHitCount(cachedRule.ID)
-		log.Debugf("match cache hit: rule_id=%s", cachedRule.ID)
 		return cachedRule, true, 1
 	}
-
-	tree.mu.RLock()
-	defer tree.mu.RUnlock()
 
 	matchAttemptCount := 0
 	eventExistingFields := make(map[string]bool)
@@ -125,23 +112,19 @@ func (tm *Engine) TreeMatch(event map[string]string, sensitivityMode bool) (Thre
 		}
 	}
 
-	log.Debugf("trying default rules: count=%d", len(tree.defaultRulePairs))
 	for _, rulePair := range tree.defaultRulePairs {
 		if !tm.checkRequiredFields(rulePair.rule, eventExistingFields) {
-			log.Debugf("default rule %s requires missing fields; skipped", rulePair.ruleID)
 			continue
 		}
 
 		matchAttemptCount++
-		if rulePair.rule.Match(event, sensitivityMode) {
+		if rulePair.rule.match(event, sensitivityMode) {
 			tree.updateHitCount(rulePair.ruleID)
 			tree.ruleCache.Store(cacheKey, rulePair.rule)
-			log.Debugf("default rule matched: rule_id=%s", rulePair.ruleID)
 			return rulePair.rule, true, matchAttemptCount
 		}
 	}
 
-	log.Debugf("all rules missed: attempts=%d", matchAttemptCount)
 	return ThreatRule{}, false, matchAttemptCount
 }
 

@@ -2,10 +2,13 @@
 
 ## Package Boundary
 
-FireEye exposes one public Go package:
+FireEye exposes one core package and three focused adapters:
 
 ```go
 import fireeye "github.com/phil-fly/FireEye"
+import "github.com/phil-fly/FireEye/httpfields"
+import "github.com/phil-fly/FireEye/rulefile"
+import "github.com/phil-fly/FireEye/rulewatch"
 ```
 
 The stable public contract centers on `Engine`, `ThreatRule`, `RuleGroup`,
@@ -14,10 +17,14 @@ does not model or execute responses, routes, actions, alerts, or blocking.
 
 Stable operation-level entry points are `ThreatRule.Validate`, `Rule.Validate`,
 `ThreatRule.ExtractFields`, `ThreatRule.HasExplicitPriority`, `Engine.Detect`,
-`Engine.DetectDetailed`, `Engine.RuleTreeStats`, and
-`Engine.RebuildRuleIndex`. Internal capability checks, extraction dispatch,
+`Engine.DetectDetailed`, `Engine.IndexStats`, and
+`Engine.RebuildIndex`. Internal capability checks, extraction dispatch,
 detection-result assembly, mutable rule-tree objects, and decoded priority
 presence state are not part of the stable contract.
+
+Cache implementations, priority buckets, field nodes, match-result caches, and
+filesystem watcher adapters are also internal implementation details. They may
+change without preserving their concrete representation.
 
 ## Decode, Load, Detect
 
@@ -35,7 +42,7 @@ if err := engine.ReplaceRules(bundle, fireeye.LoadOptions{}); err != nil {
     return err
 }
 
-result := engine.Detect(event, false)
+result := engine.Detect(event)
 ```
 
 The decoder accepts a single YAML/JSON rule or a bundle whose top-level `rules`
@@ -48,11 +55,18 @@ distinguishes an omitted value from an explicitly supplied value, including in
 mixed rule bundles. The state is read-only and follows the rule through engine
 snapshot cloning.
 
-For file-owned rules, use `LoadRuleFile` or `SetRuleDirectory` plus `LoadRules`.
-For caller-owned sources, use `RuleProvider` and `LoadFromProvider`. Runtime
+For file-owned rules, use `rulefile.Read` or a
+`rulefile.DirectoryProvider`. For caller-owned sources, use `RuleProvider` and
+`LoadFromProvider`. Runtime
 updates use `UpsertRule`, `ReplaceRules`, and `RemoveRule`. All engine loading
 paths clone caller data and prepare rules through the same validation, template
 resolution, regexp compilation, indexing, and cache pipeline.
+
+Global config loading is strict. If any matching `_global_*.yml` or
+`_global_*.yaml` file cannot be read or decoded,
+`rulefile.LoadGlobalConfig` returns a
+path-aware error and directory-backed loading does not publish a partial rule
+snapshot.
 
 ## Rule Shape
 
@@ -98,6 +112,10 @@ values from different groups.
 Supported match types are `string`, `regexp`, `startswith`, `endswith`,
 `contains`, `contains_all`, and `exists`. Compound field keys use `FieldA|FieldB`.
 
+Every matcher except `exists` requires at least one string `data` value.
+Numeric, boolean, mapping, and sequence values are rejected during validation
+instead of becoming silent non-matches.
+
 Use `Rule.Validate()` when validating one field matcher independently. It uses
 the same capability and regexp compilation logic as complete
 `ThreatRule.Validate()`; callers do not need access to internal capability
@@ -136,19 +154,30 @@ The package stops at this boundary. A tag such as `type.deception` is returned a
 ordinary metadata and does not trigger response generation or any business
 action.
 
+Prefer the options-based API when sensitive fields are involved:
+
+```go
+result := engine.DetectWithOptions(event, fireeye.DetectionOptions{
+    SensitiveFieldsMatchByPresence: true,
+})
+```
+
+With this option disabled, sensitive fields compare configured values like any
+other matcher. With it enabled, a sensitive predicate matches by field
+presence. The index preserves this behavior by treating sensitive predicates
+as scan candidates; indexing never changes detection semantics.
+
 ## Rule Index Inspection
 
-`Engine.RuleTreeStats()` returns a statistics snapshot without exposing the
-mutable rule-tree implementation. The engine maintains the index automatically
+`Engine.IndexStats()` returns a typed statistics snapshot without exposing the
+mutable index implementation. The engine maintains the index automatically
 when it is created, rules are added/replaced/removed, or primary fields change.
-Operational tools may call `Engine.RebuildRuleIndex()` to request an explicit
+Operational tools may call `Engine.RebuildIndex()` to request an explicit
 rebuild; normal loading code does not need it.
 
-The `v0.1` methods `ValidateCapabilities`, `BuildDetectionResult`,
-`InitRuleTree`, and `GetRuleTree` remain deprecated compatibility wrappers and
-are not stable entry points for new consumers. The mutable
-`ThreatRule.PriorityExplicit` field is removed in `v0.2.0`; use the read-only
-`HasExplicitPriority` method.
+The `v0.1` capability, result-builder, mutable tree, cache, directory, HTTP,
+and watcher compatibility APIs are removed in `v0.2.0`. Use the semantic core
+APIs and focused adapter packages described above.
 
 ## Legacy Rule Migration CLI
 
@@ -209,7 +238,7 @@ go run ./tools/fireeye_rule_exp_verify \
 Each expression is classified independently:
 
 - `unsupported`: the sample is not HTTP-like or has no unambiguous rule method;
-- `parse-failed`: transport normalization completed, but `RawHTTPToMap` rejected
+- `parse-failed`: transport normalization completed, but `httpfields.Parse` rejected
   the request;
 - `self-missed`: the parsed event did not match an Engine containing only its
   parent rule;
@@ -227,9 +256,8 @@ JSON record. Rule matcher data is never rewritten.
 
 The report contains expression-level and rule-level totals. Isolated self-match
 is the primary correctness signal. Full-snapshot selection is reference data:
-priority, overlap, and runtime hotness can legitimately select another rule.
-Equal-priority and equal-hotness ties use RuleID ascending so cold-snapshot runs
-are reproducible.
+priority and overlap can legitimately select another rule. Equal-priority ties
+use RuleID ascending so repeated runs are reproducible.
 
 The real rule set remains external to the Go module. Run its opt-in integration
 test with an absolute path:

@@ -15,7 +15,8 @@ import (
 	"unicode"
 
 	fireeye "github.com/phil-fly/FireEye"
-	log "github.com/sirupsen/logrus"
+	"github.com/phil-fly/FireEye/httpfields"
+	"github.com/phil-fly/FireEye/rulefile"
 )
 
 const externalRuleDirectoryEnv = "FIREEYE_RULE_EXP_DIR"
@@ -172,10 +173,6 @@ func verifyRuleExpressions(opts verifyOptions) (verificationReport, error) {
 		return verificationReport{}, fmt.Errorf("resolve input directory: %w", err)
 	}
 
-	previousLogLevel := log.GetLevel()
-	log.SetLevel(log.ErrorLevel)
-	defer log.SetLevel(previousLogLevel)
-
 	rules, globalConfig, fileCount, err := loadCurrentRuleSet(inputDirectory)
 	if err != nil {
 		return verificationReport{}, err
@@ -239,7 +236,7 @@ func verifyRuleExpressions(opts verifyOptions) (verificationReport, error) {
 				continue
 			}
 			result.Normalizations = normalized.normalizations
-			event, err := fireeye.RawHTTPToMap(normalized.rawRequest)
+			event, err := httpfields.Parse(normalized.rawRequest)
 			if err != nil {
 				result.Outcome = "parse-failed"
 				result.Error = err.Error()
@@ -250,7 +247,8 @@ func verifyRuleExpressions(opts verifyOptions) (verificationReport, error) {
 
 			report.Summary.TestableExpressions++
 			rulesTestable[loaded.rule.ID] = true
-			selfDetection := selfEngine.Detect(event, opts.sensitivity)
+			detectionOptions := fireeye.DetectionOptions{SensitiveFieldsMatchByPresence: opts.sensitivity}
+			selfDetection := selfEngine.DetectWithOptions(event, detectionOptions)
 			result.SelfMatched = selfDetection.Matched && selfDetection.RuleID == loaded.rule.ID
 			if result.SelfMatched {
 				report.Summary.SelfMatchedExpressions++
@@ -259,7 +257,7 @@ func verifyRuleExpressions(opts verifyOptions) (verificationReport, error) {
 				report.Summary.SelfMissedExpressions++
 			}
 
-			fullDetection, selectedRule := fullEngine.DetectDetailed(event, opts.sensitivity)
+			fullDetection, selectedRule := fullEngine.DetectDetailedWithOptions(event, detectionOptions)
 			result.FullMatched = fullDetection.Matched
 			if result.FullMatched {
 				report.Summary.FullMatchedExpressions++
@@ -310,7 +308,7 @@ func loadCurrentRuleSet(directory string) ([]loadedRule, *fireeye.GlobalConfig, 
 	if !info.IsDir() {
 		return nil, nil, 0, fmt.Errorf("input path is not a directory")
 	}
-	globalConfig, err := fireeye.LoadGlobalConfig(directory)
+	globalConfig, err := rulefile.LoadGlobalConfig(directory)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("load global config: %w", err)
 	}
@@ -355,7 +353,7 @@ func loadCurrentRuleSet(directory string) ([]loadedRule, *fireeye.GlobalConfig, 
 func buildEngine(rules []fireeye.ThreatRule, globalConfig *fireeye.GlobalConfig) (*fireeye.Engine, error) {
 	engine := fireeye.NewEngine()
 	engine.SetPrimaryFields([]string{"Method", "Path", "URI", "RawQuery", "RequestBody"})
-	if err := engine.ReplaceRules(&fireeye.RuleBundle{GlobalConfig: globalConfig, Rules: rules}, fireeye.LoadOptions{}); err != nil {
+	if err := engine.ReplaceRules(fireeye.RuleBundle{GlobalConfig: globalConfig, Rules: rules}, fireeye.LoadOptions{}); err != nil {
 		return nil, err
 	}
 	return engine, nil

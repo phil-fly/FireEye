@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dlclark/regexp2"
@@ -76,21 +78,21 @@ type ThreatRule struct {
 
 // DetectionResult is the structured result of one detection run.
 type DetectionResult struct {
-	Matched          bool              `json:"matched"`
-	Title            string            `json:"title"`
-	Description      string            `json:"description,omitempty"`
-	References       []string          `json:"references,omitempty"`
-	Level            string            `json:"level,omitempty"`
-	Remediation      string            `json:"remediation,omitempty"`
-	EventType        string            `json:"event_type,omitempty"`
-	Tags             []string          `json:"tags,omitempty"`
-	RuleID           string            `json:"rule_id,omitempty"`
-	ExtractedFields  map[string]string `json:"extracted_fields,omitempty"`
-	Event            map[string]string `json:"event,omitempty"`
-	ProcessingTimeUs int64             `json:"processing_time_us"`
-	AttemptedRules   int               `json:"attempted_rules"`
+	Matched              bool              `json:"matched"`
+	Title                string            `json:"title"`
+	Description          string            `json:"description,omitempty"`
+	References           []string          `json:"references,omitempty"`
+	Level                string            `json:"level,omitempty"`
+	Remediation          string            `json:"remediation,omitempty"`
+	EventType            string            `json:"event_type,omitempty"`
+	Tags                 []string          `json:"tags,omitempty"`
+	RuleID               string            `json:"rule_id,omitempty"`
+	ExtractedFields      map[string]string `json:"extracted_fields,omitempty"`
+	ProcessingTimeMicros int64             `json:"processing_time_us"`
+	AttemptedRules       int               `json:"attempted_rules"`
 }
 
+// JSON returns an indented JSON representation of the result.
 func (r DetectionResult) JSON() string {
 	resultsJSON, err := json.Marshal(r)
 	if err != nil {
@@ -109,30 +111,18 @@ func (r DetectionResult) JSON() string {
 	return formattedJSON.String()
 }
 
-// Print returns a compact rule summary.
-func (t *ThreatRule) Print() string {
-	info := ""
-	info = fmt.Sprintf("event: %s ", t.Meta.Title)
-	info += fmt.Sprintf("level: %s ", t.Level)
-
-	for _, v := range t.Tags {
-		info += fmt.Sprintf("tag: %s ", v)
-	}
-
-	return info
-}
-
-// CompileRegexps refreshes cached regular expressions for this rule.
-func (t *ThreatRule) CompileRegexps() error {
-	for key, rule := range t.Rules {
-		if err := rule.CompileRegexps(); err != nil {
+func (t *ThreatRule) compileRegexps() error {
+	for _, key := range sortedRuleFieldNames(t.Rules) {
+		rule := t.Rules[key]
+		if err := rule.compileRegexps(); err != nil {
 			return fmt.Errorf("rules.%s: compile regexp: %w", key, err)
 		}
 		t.Rules[key] = rule
 	}
 	for groupIndex := range t.Groups {
-		for key, rule := range t.Groups[groupIndex].Rules {
-			if err := rule.CompileRegexps(); err != nil {
+		for _, key := range sortedRuleFieldNames(t.Groups[groupIndex].Rules) {
+			rule := t.Groups[groupIndex].Rules[key]
+			if err := rule.compileRegexps(); err != nil {
 				return fmt.Errorf("groups[%d].rules.%s: compile regexp: %w", groupIndex, key, err)
 			}
 			t.Groups[groupIndex].Rules[key] = rule
@@ -149,7 +139,7 @@ func (t *ThreatRule) Validate() error {
 	if err := t.validateCapabilities(); err != nil {
 		return err
 	}
-	return t.CompileRegexps()
+	return t.compileRegexps()
 }
 
 func (t *ThreatRule) validateStructure() error {
@@ -188,13 +178,15 @@ func (t *ThreatRule) validateCapabilities() error {
 		return err
 	}
 
-	for fieldName, rule := range t.Rules {
+	for _, fieldName := range sortedRuleFieldNames(t.Rules) {
+		rule := t.Rules[fieldName]
 		if err := rule.validateCapabilities(); err != nil {
 			return fmt.Errorf("rules.%s: %w", fieldName, err)
 		}
 	}
 	for groupIndex, group := range t.Groups {
-		for fieldName, rule := range group.Rules {
+		for _, fieldName := range sortedRuleFieldNames(group.Rules) {
+			rule := group.Rules[fieldName]
 			if err := rule.validateCapabilities(); err != nil {
 				return fmt.Errorf("groups[%d].rules.%s: %w", groupIndex, fieldName, err)
 			}
@@ -215,11 +207,13 @@ func (t *ThreatRule) validateCapabilities() error {
 	return nil
 }
 
-// ValidateCapabilities checks that configured rule features have implementations.
-//
-// Deprecated: use Validate, which checks the complete rule contract.
-func (t *ThreatRule) ValidateCapabilities() error {
-	return t.validateCapabilities()
+func sortedRuleFieldNames(rules map[string]Rule) []string {
+	fields := make([]string, 0, len(rules))
+	for field := range rules {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	return fields
 }
 
 type ruleSet struct {
@@ -247,7 +241,7 @@ func (r Rule) Validate() error {
 	if err := r.validateCapabilities(); err != nil {
 		return err
 	}
-	return r.CompileRegexps()
+	return r.compileRegexps()
 }
 
 func (r Rule) validateCapabilities() error {
@@ -259,21 +253,21 @@ func (r Rule) validateCapabilities() error {
 	default:
 		return fmt.Errorf("unsupported match type %q", r.Type)
 	}
-
 	for i, rule := range r.Extraction {
 		if err := validateExtractionType(rule.Type); err != nil {
 			return fmt.Errorf("extractionflow[%d]: %w", i, err)
 		}
 	}
+	if r.Type != MatchExists && len(r.Values) == 0 {
+		return fmt.Errorf("match values are required for type %q", r.Type)
+	}
+	for index, value := range r.Values {
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("data[%d] must be string, got %T", index, value)
+		}
+	}
 
 	return nil
-}
-
-// ValidateCapabilities checks that a field rule uses supported matching features.
-//
-// Deprecated: use Validate.
-func (r Rule) ValidateCapabilities() error {
-	return r.validateCapabilities()
 }
 
 func validateExtractionType(extractionType ExtractionType) error {
@@ -285,11 +279,11 @@ func validateExtractionType(extractionType ExtractionType) error {
 	}
 }
 
-func (t *ThreatRule) buildDetectionResult(event map[string]string, processingTimeUs int64, attemptedRules int) DetectionResult {
+func (t *ThreatRule) buildDetectionResult(event map[string]string, processingTimeMicros int64, attemptedRules int) DetectionResult {
 	result := DetectionResult{
-		Matched:          t.ID != "",
-		ProcessingTimeUs: processingTimeUs,
-		AttemptedRules:   attemptedRules,
+		Matched:              t.ID != "",
+		ProcessingTimeMicros: processingTimeMicros,
+		AttemptedRules:       attemptedRules,
 	}
 
 	if t.ID == "" {
@@ -314,14 +308,6 @@ func (t *ThreatRule) buildDetectionResult(event map[string]string, processingTim
 	return result
 }
 
-// BuildDetectionResult builds a structured detection result.
-//
-// Deprecated: Engine.Detect and Engine.DetectDetailed own detection result
-// construction. Use ExtractFields when only extraction is required.
-func (t *ThreatRule) BuildDetectionResult(event map[string]string, processingTimeUs int64, attemptedRules int) DetectionResult {
-	return t.buildDetectionResult(event, processingTimeUs, attemptedRules)
-}
-
 // ExtractFields runs this rule's configured extraction flows against an event.
 func (t *ThreatRule) ExtractFields(event map[string]string) map[string]string {
 	if t == nil {
@@ -335,13 +321,12 @@ func (t *ThreatRule) HasExplicitPriority() bool {
 	return t != nil && t.priorityExplicit
 }
 
-// Results is a compatibility wrapper returning formatted JSON.
-func (t *ThreatRule) Results(event map[string]string, processingTimeUs int64) string {
-	return t.buildDetectionResult(event, processingTimeUs, 0).JSON()
-}
-
 // regexCache stores compiled regular expressions.
 var regexCache = sync.Map{}
+
+const maxCompiledRegexCacheEntries int64 = 4096
+
+var regexCacheSize atomic.Int64
 
 // RegexMatchTimeout limits regexp2 matching to avoid pathological rule matches.
 const RegexMatchTimeout = 100 * time.Millisecond
@@ -353,16 +338,23 @@ func compileRegexPattern(pattern string) (*regexp2.Regexp, error) {
 
 	re, err := regexp2.Compile(pattern, regexp2.RE2)
 	if err != nil {
-		return nil, fmt.Errorf("failed to compile regexp %q: %v", pattern, err)
+		return nil, fmt.Errorf("failed to compile regexp %q: %w", pattern, err)
 	}
 	re.MatchTimeout = RegexMatchTimeout
 
-	regexCache.Store(pattern, re)
+	if regexCacheSize.Add(1) > maxCompiledRegexCacheEntries {
+		regexCacheSize.Add(-1)
+		return re, nil
+	}
+	actual, loaded := regexCache.LoadOrStore(pattern, re)
+	if loaded {
+		regexCacheSize.Add(-1)
+		return actual.(*regexp2.Regexp), nil
+	}
 	return re, nil
 }
 
-// CompileRegexps compiles regular expression values in this field rule.
-func (r *Rule) CompileRegexps() error {
+func (r *Rule) compileRegexps() error {
 	if r.Type != MatchRegexp {
 		return nil
 	}

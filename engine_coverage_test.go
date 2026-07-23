@@ -2,21 +2,10 @@ package fireeye
 
 import (
 	"encoding/json"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	log "github.com/sirupsen/logrus"
 )
-
-func TestMain(m *testing.M) {
-	log.SetOutput(io.Discard)
-	os.Exit(m.Run())
-}
 
 func TestExtractionHelpersCoverSupportedTypes(t *testing.T) {
 	if got := applyBase64Extraction("aGVsbG8="); !got.Success || got.Value != "hello" {
@@ -60,58 +49,10 @@ func TestExtractionHelpersCoverSupportedTypes(t *testing.T) {
 	t.Log("PASSED: extraction helpers cover all supported extraction types")
 }
 
-func TestHTTPParsersCoverRequestAndResponsePaths(t *testing.T) {
-	rawRequest := "POST /submit?x=1 HTTP/1.1\r\nHost: example.com\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=b&c=d"
-	requestMap, err := RawHTTPToMap(rawRequest)
-	if err != nil {
-		t.Fatalf("FAILED: RawHTTPToMap: %v", err)
-	}
-	if requestMap["Method"] != "POST" || requestMap["Path"] != "/submit" || requestMap["RawQuery"] != "x=1" {
-		t.Fatalf("FAILED: unexpected request map: %+v", requestMap)
-	}
-	if requestMap["Host"] != "example.com" || requestMap["Form-a"] != "b" || requestMap["RequestBody"] != "a=b&c=d" {
-		t.Fatalf("FAILED: expected host, form, and body fields: %+v", requestMap)
-	}
-
-	var response ResponseParser
-	if err := response.ContentParse("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><title>Hello</title></html>"); err != nil {
-		t.Fatalf("FAILED: response ContentParse: %v", err)
-	}
-	if response.StatusCode != http.StatusOK || response.Title != "Hello" {
-		t.Fatalf("FAILED: unexpected response parse result: %+v", response)
-	}
-
-	dir := t.TempDir()
-	responsePath := filepath.Join(dir, "response.txt")
-	if err := os.WriteFile(responsePath, []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<link href=\"/a.css\"><script src=\"/app.js\"></script>"), 0644); err != nil {
-		t.Fatalf("FAILED: write response fixture: %v", err)
-	}
-	var fileResponse ResponseParser
-	if err := fileResponse.FileParse(responsePath); err != nil {
-		t.Fatalf("FAILED: response FileParse: %v", err)
-	}
-	if fileResponse.StatusCode != http.StatusOK {
-		t.Fatalf("FAILED: expected status 200, got %d", fileResponse.StatusCode)
-	}
-	t.Log("PASSED: HTTP request and response parsers cover map conversion and HTML parsing")
-}
-
 func TestEngineInspectionAndPrimaryFieldHelpers(t *testing.T) {
 	engine := NewEngine()
-	if caches := engine.GetPriorityRuleCaches(); len(caches) != 0 {
-		t.Fatalf("FAILED: expected lazy priority caches on empty engine, got %d", len(caches))
-	}
-
-	engine.SetPrimaryFields([]string{"Path", "Agent"})
-	engine.AddPrimaryField("Body")
-	engine.AddPrimaryField("Body")
-	if !engine.MovePrimaryField("Body", 0) {
-		t.Fatalf("FAILED: expected MovePrimaryField to succeed")
-	}
-	if !engine.RemovePrimaryField("Agent") {
-		t.Fatalf("FAILED: expected RemovePrimaryField to succeed")
-	}
-	if got := engine.GetPrimaryFields(); len(got) != 2 || got[0] != "Body" || got[1] != "Path" {
+	engine.SetPrimaryFields([]string{" Body ", "Path", "Body", ""})
+	if got := engine.PrimaryFields(); len(got) != 2 || got[0] != "Body" || got[1] != "Path" {
 		t.Fatalf("FAILED: unexpected primary fields: %+v", got)
 	}
 
@@ -128,27 +69,12 @@ func TestEngineInspectionAndPrimaryFieldHelpers(t *testing.T) {
 		t.Fatalf("FAILED: UpsertRule: %v", err)
 	}
 
-	if caches := engine.GetPriorityRuleCaches(); len(caches) != 1 || caches[0].GetPriority() != PriorityHigh || caches[0].GetRuleCache().Length() != 1 {
-		t.Fatalf("FAILED: unexpected priority caches: %+v", caches)
-	}
-	if rule, hit := engine.MatchPool(map[string]string{"Path": "/admin"}, false); !hit || rule.ID != "inspect-rule" {
-		t.Fatalf("FAILED: MatchPool miss, hit=%v rule=%+v", hit, rule)
-	}
-	if !strings.Contains(engine.DetectJSON(map[string]string{"Path": "/admin"}, false), "inspect-rule") {
-		t.Fatalf("FAILED: DetectJSON did not include matched rule")
-	}
-	if !strings.Contains(engine.RulesJSON(), "inspect-rule") {
-		t.Fatalf("FAILED: RulesJSON did not include rule")
-	}
-	if !strings.Contains(engine.FieldStatsJSON(), "Path") {
-		t.Fatalf("FAILED: FieldStatsJSON did not include Path")
-	}
-	if fields := engine.GetFieldList(); len(fields) != 1 || fields[0].Field != "Path" {
-		t.Fatalf("FAILED: GetFieldList mismatch: %+v", fields)
+	if !strings.Contains(engine.Detect(map[string]string{"Path": "/admin"}).JSON(), "inspect-rule") {
+		t.Fatalf("FAILED: detection JSON did not include matched rule")
 	}
 
-	stats := engine.RuleTreeStats()
-	if stats["rule_count"].(int) != 1 {
+	stats := engine.IndexStats()
+	if stats.RuleCount != 1 {
 		t.Fatalf("FAILED: expected one rule in tree stats: %+v", stats)
 	}
 	t.Log("PASSED: engine inspection helpers and lazy priority caches are covered")
@@ -169,45 +95,32 @@ func TestGlobalConfigHelpersAndRuleReferences(t *testing.T) {
 		},
 	}
 
-	if value, ok := config.GetPattern("TOKEN"); !ok || value != "secret" {
-		t.Fatalf("FAILED: GetPattern mismatch")
-	}
-	if got := config.ResolveVariablesInSlice([]string{"${TOKEN}", "plain"}); got[0] != "secret" || got[1] != "plain" {
-		t.Fatalf("FAILED: ResolveVariablesInSlice mismatch: %+v", got)
+	if got := config.resolveVariablesInSlice([]string{"${TOKEN}", "plain"}); got[0] != "secret" || got[1] != "plain" {
+		t.Fatalf("FAILED: resolveVariablesInSlice mismatch: %+v", got)
 	}
 
 	node := ExtractionNode{Field: "${FIELD}", Rules: []ExtractionRule{{Type: ExtractionRegexp, Expression: "${TOKEN}"}}}
-	config.ResolveVariablesInExtractionNode(&node)
+	config.resolveVariablesInExtractionNode(&node)
 	if node.Field != "Body" || node.Rules[0].Expression != "secret" {
 		t.Fatalf("FAILED: ResolveVariablesInExtractionNode mismatch: %+v", node)
 	}
 
-	resolvedRule, ok := config.ResolveRuleRef("rule_templates.contains_token")
+	resolvedRule, ok := config.resolveRuleRef("rule_templates.contains_token")
 	if !ok || resolvedRule.Values[0] != "secret" {
 		t.Fatalf("FAILED: ResolveRuleRef mismatch: ok=%v rule=%+v", ok, resolvedRule)
 	}
-	resolvedNode, ok := config.ResolveExtractionRef("extraction_templates.extract_token")
+	resolvedNode, ok := config.resolveExtractionRef("extraction_templates.extract_token")
 	if !ok || resolvedNode.Field != "Body" || resolvedNode.Rules[0].Expression != `token=(secret)` {
 		t.Fatalf("FAILED: ResolveExtractionRef mismatch: ok=%v node=%+v", ok, resolvedNode)
-	}
-	if _, ok := config.GetExtractionTemplate("extract_token"); !ok {
-		t.Fatalf("FAILED: expected extraction template")
-	}
-	if len(config.ListRuleTemplates()) != 1 || len(config.ListExtractionTemplates()) != 1 {
-		t.Fatalf("FAILED: expected template names")
 	}
 	t.Log("PASSED: global config helper coverage includes extraction templates")
 }
 
-func TestLoaderStatsAndRuleUtilityHelpers(t *testing.T) {
-	if !IsRuleFile("demo.yml") || !IsRuleFile("demo.yaml") || IsRuleFile("demo.txt") {
-		t.Fatalf("FAILED: IsRuleFile extension handling mismatch")
-	}
-
+func TestRulePriorityPreparation(t *testing.T) {
 	rule := ThreatRule{
 		ID:       "utility-rule",
 		Enabled:  true,
-		Priority: PriorityMedium,
+		Priority: 0,
 		Meta:     Meta{Title: "SQL Injection Probe"},
 		Tags:     []string{"CVE-2026-0001", "sql"},
 		Level:    "high",
@@ -215,55 +128,31 @@ func TestLoaderStatsAndRuleUtilityHelpers(t *testing.T) {
 			"Path": {Type: MatchContainsAll, Values: []any{"admin", "login"}},
 		},
 	}
-	if !initializeRulePriorityAndEventType(&rule) {
-		t.Fatalf("FAILED: expected priority or event type initialization")
+	prepared, err := prepareRuleDefinition(rule, nil)
+	if err != nil {
+		t.Fatalf("FAILED: prepareRuleDefinition: %v", err)
 	}
-	if rule.Priority != PriorityHigh || rule.EventType != "SQL Injection" {
-		t.Fatalf("FAILED: unexpected initialized rule: %+v", rule)
+	if prepared.Priority != PriorityMedium || prepared.EventType != "" {
+		t.Fatalf("FAILED: preparation applied hidden classification policy: %+v", prepared)
 	}
-	explicitPriorityRule := ThreatRule{
-		ID:               "explicit-priority-rule",
-		Enabled:          true,
-		Priority:         PriorityLow,
-		priorityExplicit: true,
-		Tags:             []string{"CVE-2026-0002"},
-		EventType:        "preset",
-	}
-	if initializeRulePriorityAndEventType(&explicitPriorityRule) {
-		t.Fatalf("FAILED: explicit priority should not be auto-raised: %+v", explicitPriorityRule)
-	}
-	if explicitPriorityRule.Priority != PriorityLow {
-		t.Fatalf("FAILED: expected explicit priority to stay %d, got %d", PriorityLow, explicitPriorityRule.Priority)
-	}
-	if !rule.MatchAnd(map[string]string{"Path": "/admin/login"}, false) {
-		t.Fatalf("FAILED: expected MatchAnd contains_all rule to match")
-	}
-	if !strings.Contains(rule.Print(), "SQL Injection Probe") {
-		t.Fatalf("FAILED: Print did not include rule title")
-	}
-	if !strings.Contains(rule.Results(map[string]string{"Path": "/admin/login"}, 5), "utility-rule") {
-		t.Fatalf("FAILED: Results did not include rule id")
+	if !prepared.match(map[string]string{"Path": "/admin/login"}, false) {
+		t.Fatalf("FAILED: expected contains_all rule to match")
 	}
 
-	stats := NewFieldStats()
-	stats.Analyze(map[string]ThreatRule{"utility-rule": rule})
-	top := stats.TopN(5)
-	if len(top) != 1 || top[0].Field != "Path" {
-		t.Fatalf("FAILED: field stats mismatch: %+v", top)
-	}
-
+	result := prepared.buildDetectionResult(map[string]string{"Path": "/admin/login"}, 5, 1)
 	var parsed DetectionResult
-	if err := json.Unmarshal([]byte(rule.Results(map[string]string{"Path": "/admin/login"}, 5)), &parsed); err != nil {
-		t.Fatalf("FAILED: Results JSON should unmarshal: %v", err)
+	if err := json.Unmarshal([]byte(result.JSON()), &parsed); err != nil {
+		t.Fatalf("FAILED: DetectionResult JSON should unmarshal: %v", err)
 	}
 	if parsed.RuleID != "utility-rule" {
 		t.Fatalf("FAILED: unexpected parsed result: %+v", parsed)
 	}
-	localized := ThreatRule{Meta: Meta{Title: "端口扫描探测"}, Tags: []string{"demo"}}
-	if got := determineEventType(&localized); got != "Port Scanning" {
-		t.Fatalf("FAILED: localized keyword event type mismatch: %q", got)
+	invalid := rule
+	invalid.Priority = PriorityHighest + 1
+	if _, err := prepareRuleDefinition(invalid, nil); err == nil {
+		t.Fatalf("FAILED: expected out-of-range priority to fail")
 	}
-	t.Log("PASSED: loader, match, stats, and rule utility helpers are covered")
+	t.Log("PASSED: priority defaults and validation are explicit")
 }
 
 func TestRegexTimeoutAndCacheKeyHashShape(t *testing.T) {
@@ -285,31 +174,22 @@ func TestRegexTimeoutAndCacheKeyHashShape(t *testing.T) {
 	t.Log("PASSED: regex timeout and hashed cache key shape are covered")
 }
 
-func TestCacheAndWatcherHelperCoverage(t *testing.T) {
-	cache := NewThreatRuleCache()
-	cache.Set("rule", ThreatRule{
+func TestCacheHelperCoverage(t *testing.T) {
+	cache := newRuleCache()
+	cache.Add("rule", ThreatRule{
 		ID:      "rule",
 		Enabled: true,
 		Rules: map[string]Rule{
 			"Path": {Type: MatchContains, Values: []any{"hit"}},
 		},
 	})
-	if got := cache.Length(); got != 0 {
-		t.Fatalf("FAILED: Set should not alter explicit cache length, got %d", got)
-	}
-	if rule, hit := cache.Hit(map[string]string{"Path": "/hit"}, false); !hit || rule.ID != "rule" {
-		t.Fatalf("FAILED: cache Hit mismatch, hit=%v rule=%+v", hit, rule)
+	if got := cache.Length(); got != 1 {
+		t.Fatalf("FAILED: Add should count a unique key, got %d", got)
 	}
 
 	clone := cache.Clone()
 	if _, ok := clone.Get("rule"); !ok {
 		t.Fatalf("FAILED: cloned cache should contain rule")
 	}
-
-	engine := NewEngine()
-	engine.SetWatcherSensitivity(true)
-	if engine.IsWatcherEnabled() {
-		t.Fatalf("FAILED: watcher should not be enabled before StartRuleWatcher")
-	}
-	t.Log("PASSED: cache and watcher helper paths are covered")
+	t.Log("PASSED: cache helper paths are covered")
 }

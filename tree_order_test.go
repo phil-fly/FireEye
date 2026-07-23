@@ -4,13 +4,13 @@ import "testing"
 
 func TestSortRulePairsUsesStableOrderingKeys(t *testing.T) {
 	rules := []rulePriorityPair{
-		{ruleID: "lower-priority", priority: 40, hotness: 100},
-		{ruleID: "b-equal", priority: 50, hotness: 10},
-		{ruleID: "a-equal", priority: 50, hotness: 10},
-		{ruleID: "hotter", priority: 50, hotness: 20},
+		{ruleID: "lower-priority", priority: 40},
+		{ruleID: "z-equal", priority: 50},
+		{ruleID: "b-equal", priority: 50},
+		{ruleID: "a-equal", priority: 50},
 	}
 	sortRulePairs(rules)
-	want := []string{"hotter", "a-equal", "b-equal", "lower-priority"}
+	want := []string{"a-equal", "b-equal", "z-equal", "lower-priority"}
 	for index, rule := range rules {
 		if rule.ruleID != want[index] {
 			t.Fatalf("unexpected order at %d: got %q want %q; all=%+v", index, rule.ruleID, want[index], rules)
@@ -39,10 +39,10 @@ func TestEngineEqualRankSelectionUsesRuleIDTieBreaker(t *testing.T) {
 				}
 				engine := NewEngine()
 				engine.SetPrimaryFields([]string{"Path"})
-				if err := engine.ReplaceRules(&RuleBundle{Rules: rules}, LoadOptions{}); err != nil {
+				if err := engine.ReplaceRules(RuleBundle{Rules: rules}, LoadOptions{}); err != nil {
 					t.Fatalf("ReplaceRules iteration %d: %v", iteration, err)
 				}
-				detection := engine.Detect(map[string]string{"Path": "/same"}, false)
+				detection := engine.Detect(map[string]string{"Path": "/same"})
 				if detection.RuleID != "a-rule" {
 					t.Fatalf("iteration %d selected %q, want a-rule", iteration, detection.RuleID)
 				}

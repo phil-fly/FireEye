@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	fireeye "github.com/phil-fly/FireEye"
+	"github.com/phil-fly/FireEye/rulefile"
 )
 
 func TestMigrateLegacySingleRulePreservesDetectionFields(t *testing.T) {
@@ -259,10 +260,8 @@ rules:
 		t.Fatalf("unrelated subdirectory was copied: %v", err)
 	}
 	engine := fireeye.NewEngine()
-	if err := engine.SetRuleDirectory(outputDir); err != nil {
-		t.Fatalf("SetRuleDirectory: %v", err)
-	}
-	if err := engine.LoadRules(false); err != nil {
+	provider := rulefile.NewDirectoryProvider(outputDir)
+	if err := engine.LoadFromProvider(t.Context(), provider, fireeye.LoadOptions{}); err != nil {
 		t.Fatalf("generated directory does not load with its global config: %v", err)
 	}
 }

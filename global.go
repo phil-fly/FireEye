@@ -2,14 +2,12 @@ package fireeye
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
-
-	log "github.com/sirupsen/logrus"
-	"gopkg.in/yaml.v3"
 )
+
+var variablePattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // GlobalConfig contains reusable patterns and templates.
 type GlobalConfig struct {
@@ -29,141 +27,127 @@ func NewGlobalConfig() *GlobalConfig {
 	}
 }
 
-// LoadGlobalConfig loads all _global_*.yml and _global_*.yaml files in a directory.
-func LoadGlobalConfig(dirPath string) (*GlobalConfig, error) {
-	config := NewGlobalConfig()
-
-	pattern := filepath.Join(dirPath, "_global_*.yml")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		return config, fmt.Errorf("scan global config files: %v", err)
-	}
-
-	patternYaml := filepath.Join(dirPath, "_global_*.yaml")
-	filesYaml, err := filepath.Glob(patternYaml)
-	if err == nil {
-		files = append(files, filesYaml...)
-	}
-
-	if len(files) == 0 {
-		log.Debug("no global config files found; using defaults")
-		return config, nil
-	}
-
-	for _, file := range files {
-		if err := config.loadFromFile(file); err != nil {
-			log.Warnf("load global config file %s failed: %v", file, err)
-			continue
-		}
-		log.Infof("loaded global config file: %s", filepath.Base(file))
-	}
-
-	log.Infof("global config loaded: patterns=%d rule_templates=%d extraction_templates=%d",
-		len(config.Patterns), len(config.RuleTemplates), len(config.ExtractionTemplates))
-
-	return config, nil
-}
-
-// loadFromFile loads and merges one config file.
-func (g *GlobalConfig) loadFromFile(filePath string) error {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("read file: %v", err)
-	}
-
-	var fileConfig GlobalConfig
-	if err := yaml.Unmarshal(data, &fileConfig); err != nil {
-		return fmt.Errorf("parse YAML: %v", err)
-	}
-
-	for k, v := range fileConfig.Patterns {
-		g.Patterns[k] = v
-	}
-	for k, v := range fileConfig.RuleTemplates {
-		g.RuleTemplates[k] = v
-	}
-	for k, v := range fileConfig.ExtractionTemplates {
-		g.ExtractionTemplates[k] = v
-	}
-
-	return nil
-}
-
-// ResolveVariables expands ${VAR_NAME} placeholders in a string.
-func (g *GlobalConfig) ResolveVariables(input string) string {
+func (g *GlobalConfig) resolveVariables(input string) string {
 	if g == nil || len(g.Patterns) == 0 {
 		return input
 	}
 
-	varPattern := regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
-
-	result := varPattern.ReplaceAllStringFunc(input, func(match string) string {
+	result := variablePattern.ReplaceAllStringFunc(input, func(match string) string {
 		varName := match[2 : len(match)-1]
 		if value, ok := g.Patterns[varName]; ok {
-			log.Debugf("resolved variable: ${%s} -> %s", varName, truncateLogString(value))
 			return value
 		}
-		log.Warnf("undefined variable: ${%s}", varName)
 		return match
 	})
 
 	return result
 }
 
-// ResolveVariablesInSlice expands variables in a string slice.
-func (g *GlobalConfig) ResolveVariablesInSlice(inputs []string) []string {
+func validateResolvedVariables(rule *ThreatRule) error {
+	if rule == nil {
+		return nil
+	}
+	check := func(path, value string) error {
+		if unresolved := variablePattern.FindString(value); unresolved != "" {
+			return fmt.Errorf("%s: unresolved variable %q", path, unresolved)
+		}
+		return nil
+	}
+	checkRules := func(prefix string, rules map[string]Rule) error {
+		for _, fieldName := range sortedRuleFieldNames(rules) {
+			fieldRule := rules[fieldName]
+			for index, value := range fieldRule.Values {
+				if stringValue, ok := value.(string); ok {
+					if err := check(fmt.Sprintf("%s.%s.data[%d]", prefix, fieldName, index), stringValue); err != nil {
+						return err
+					}
+				}
+			}
+			for index, extraction := range fieldRule.Extraction {
+				if err := check(fmt.Sprintf("%s.%s.extractionflow[%d].data", prefix, fieldName, index), extraction.Expression); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if err := checkRules("rules", rule.Rules); err != nil {
+		return err
+	}
+	for index, group := range rule.Groups {
+		if err := checkRules(fmt.Sprintf("groups[%d].rules", index), group.Rules); err != nil {
+			return err
+		}
+	}
+	extractionNames := make([]string, 0, len(rule.Extraction))
+	for name := range rule.Extraction {
+		extractionNames = append(extractionNames, name)
+	}
+	sort.Strings(extractionNames)
+	for _, name := range extractionNames {
+		node := rule.Extraction[name]
+		if err := check("extraction."+name+".field", node.Field); err != nil {
+			return err
+		}
+		for index, extraction := range node.Rules {
+			if err := check(fmt.Sprintf("extraction.%s.rules[%d].data", name, index), extraction.Expression); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (g *GlobalConfig) resolveVariablesInSlice(inputs []string) []string {
 	if g == nil || len(inputs) == 0 {
 		return inputs
 	}
 
 	result := make([]string, len(inputs))
 	for i, input := range inputs {
-		result[i] = g.ResolveVariables(input)
+		result[i] = g.resolveVariables(input)
 	}
 	return result
 }
 
-// ResolveVariablesInRule expands variables in a field rule.
-func (g *GlobalConfig) ResolveVariablesInRule(rule *Rule) {
+func (g *GlobalConfig) resolveVariablesInRule(rule *Rule) {
 	if g == nil || rule == nil {
 		return
 	}
 
 	for i, data := range rule.Values {
 		if str, ok := data.(string); ok {
-			rule.Values[i] = g.ResolveVariables(str)
+			rule.Values[i] = g.resolveVariables(str)
 		}
 	}
 
 	for i, ext := range rule.Extraction {
-		ext.Expression = g.ResolveVariables(ext.Expression)
+		ext.Expression = g.resolveVariables(ext.Expression)
 		rule.Extraction[i] = ext
 	}
 }
 
-// ResolveVariablesInExtractionNode expands variables in an extraction node.
-func (g *GlobalConfig) ResolveVariablesInExtractionNode(node *ExtractionNode) {
+func (g *GlobalConfig) resolveVariablesInExtractionNode(node *ExtractionNode) {
 	if g == nil || node == nil {
 		return
 	}
 
-	node.Field = g.ResolveVariables(node.Field)
+	node.Field = g.resolveVariables(node.Field)
 
 	for i, rule := range node.Rules {
-		rule.Expression = g.ResolveVariables(rule.Expression)
+		rule.Expression = g.resolveVariables(rule.Expression)
 		node.Rules[i] = rule
 	}
 }
 
-// ResolveRuleRef resolves a rule_templates.name reference.
-func (g *GlobalConfig) ResolveRuleRef(refPath string) (Rule, bool) {
+func (g *GlobalConfig) resolveRuleRef(refPath string) (Rule, bool) {
 	if g == nil {
 		return Rule{}, false
 	}
 
 	parts := strings.Split(refPath, ".")
 	if len(parts) != 2 {
-		log.Warnf("invalid rule reference path: %s", refPath)
 		return Rule{}, false
 	}
 
@@ -171,30 +155,24 @@ func (g *GlobalConfig) ResolveRuleRef(refPath string) (Rule, bool) {
 	name := parts[1]
 
 	if prefix != "rule_templates" {
-		log.Warnf("unsupported reference prefix: %s (expected rule_templates)", prefix)
 		return Rule{}, false
 	}
 
 	if template, ok := g.RuleTemplates[name]; ok {
 		ruleCopy := deepCopyRule(template)
-		g.ResolveVariablesInRule(&ruleCopy)
-		log.Debugf("resolved rule reference: %s", refPath)
+		g.resolveVariablesInRule(&ruleCopy)
 		return ruleCopy, true
 	}
-
-	log.Warnf("rule template not found: %s", name)
 	return Rule{}, false
 }
 
-// ResolveExtractionRef resolves an extraction_templates.name reference.
-func (g *GlobalConfig) ResolveExtractionRef(refPath string) (ExtractionNode, bool) {
+func (g *GlobalConfig) resolveExtractionRef(refPath string) (ExtractionNode, bool) {
 	if g == nil {
 		return ExtractionNode{}, false
 	}
 
 	parts := strings.Split(refPath, ".")
 	if len(parts) != 2 {
-		log.Warnf("invalid extraction reference path: %s", refPath)
 		return ExtractionNode{}, false
 	}
 
@@ -202,18 +180,14 @@ func (g *GlobalConfig) ResolveExtractionRef(refPath string) (ExtractionNode, boo
 	name := parts[1]
 
 	if prefix != "extraction_templates" {
-		log.Warnf("unsupported reference prefix: %s (expected extraction_templates)", prefix)
 		return ExtractionNode{}, false
 	}
 
 	if template, ok := g.ExtractionTemplates[name]; ok {
 		nodeCopy := deepCopyExtractionNode(template)
-		g.ResolveVariablesInExtractionNode(&nodeCopy)
-		log.Debugf("resolved extraction reference: %s", refPath)
+		g.resolveVariablesInExtractionNode(&nodeCopy)
 		return nodeCopy, true
 	}
-
-	log.Warnf("extraction template not found: %s", name)
 	return ExtractionNode{}, false
 }
 
@@ -222,33 +196,32 @@ func resolveRuleReferencesWithConfig(rule *ThreatRule, globalConfig *GlobalConfi
 		return
 	}
 
-	resolveFieldRuleReferences(rule.ID, rule.Rules, globalConfig)
+	resolveFieldRuleReferences(rule.Rules, globalConfig)
 	for groupIndex := range rule.Groups {
-		resolveFieldRuleReferences(rule.ID, rule.Groups[groupIndex].Rules, globalConfig)
+		resolveFieldRuleReferences(rule.Groups[groupIndex].Rules, globalConfig)
 	}
 
 	for name, node := range rule.Extraction {
 		if node.Ref != "" {
-			if resolved, ok := globalConfig.ResolveExtractionRef(node.Ref); ok {
+			if resolved, ok := globalConfig.resolveExtractionRef(node.Ref); ok {
 				rule.Extraction[name] = resolved
-				log.Debugf("resolved extraction ref: rule=%s name=%s ref=%s", rule.ID, name, node.Ref)
 			}
 			continue
 		}
 
 		resolvedNode := node
-		resolvedNode.Field = globalConfig.ResolveVariables(node.Field)
+		resolvedNode.Field = globalConfig.resolveVariables(node.Field)
 		for i, extRule := range resolvedNode.Rules {
-			resolvedNode.Rules[i].Expression = globalConfig.ResolveVariables(extRule.Expression)
+			resolvedNode.Rules[i].Expression = globalConfig.resolveVariables(extRule.Expression)
 		}
 		rule.Extraction[name] = resolvedNode
 	}
 }
 
-func resolveFieldRuleReferences(ruleID string, rules map[string]Rule, globalConfig *GlobalConfig) {
+func resolveFieldRuleReferences(rules map[string]Rule, globalConfig *GlobalConfig) {
 	for fieldName, ruleData := range rules {
 		if ruleData.Ref != "" {
-			if resolved, ok := globalConfig.ResolveRuleRef(ruleData.Ref); ok {
+			if resolved, ok := globalConfig.resolveRuleRef(ruleData.Ref); ok {
 				if ruleData.Sensitivity {
 					resolved.Sensitivity = ruleData.Sensitivity
 				}
@@ -256,7 +229,6 @@ func resolveFieldRuleReferences(ruleID string, rules map[string]Rule, globalConf
 					resolved.Negate = ruleData.Negate
 				}
 				rules[fieldName] = resolved
-				log.Debugf("resolved rule ref: rule=%s field=%s ref=%s", ruleID, fieldName, ruleData.Ref)
 			}
 			continue
 		}
@@ -264,8 +236,11 @@ func resolveFieldRuleReferences(ruleID string, rules map[string]Rule, globalConf
 		resolvedRule := ruleData
 		for i, data := range resolvedRule.Values {
 			if str, ok := data.(string); ok {
-				resolvedRule.Values[i] = globalConfig.ResolveVariables(str)
+				resolvedRule.Values[i] = globalConfig.resolveVariables(str)
 			}
+		}
+		for i, extraction := range resolvedRule.Extraction {
+			resolvedRule.Extraction[i].Expression = globalConfig.resolveVariables(extraction.Expression)
 		}
 		rules[fieldName] = resolvedRule
 	}
@@ -307,73 +282,4 @@ func deepCopyExtractionNode(src ExtractionNode) ExtractionNode {
 	}
 
 	return dst
-}
-
-// GetPattern returns one pattern by name.
-func (g *GlobalConfig) GetPattern(name string) (string, bool) {
-	if g == nil {
-		return "", false
-	}
-	value, ok := g.Patterns[name]
-	return value, ok
-}
-
-// GetRuleTemplate returns a copy of one rule template.
-func (g *GlobalConfig) GetRuleTemplate(name string) (Rule, bool) {
-	if g == nil {
-		return Rule{}, false
-	}
-	value, ok := g.RuleTemplates[name]
-	if !ok {
-		return Rule{}, false
-	}
-	return deepCopyRule(value), true
-}
-
-// GetExtractionTemplate returns a copy of one extraction template.
-func (g *GlobalConfig) GetExtractionTemplate(name string) (ExtractionNode, bool) {
-	if g == nil {
-		return ExtractionNode{}, false
-	}
-	value, ok := g.ExtractionTemplates[name]
-	if !ok {
-		return ExtractionNode{}, false
-	}
-	return deepCopyExtractionNode(value), true
-}
-
-// ListPatterns returns a copy of all pattern variables.
-func (g *GlobalConfig) ListPatterns() map[string]string {
-	if g == nil {
-		return nil
-	}
-	patterns := make(map[string]string, len(g.Patterns))
-	for key, value := range g.Patterns {
-		patterns[key] = value
-	}
-	return patterns
-}
-
-// ListRuleTemplates returns all rule template names.
-func (g *GlobalConfig) ListRuleTemplates() []string {
-	if g == nil {
-		return nil
-	}
-	names := make([]string, 0, len(g.RuleTemplates))
-	for name := range g.RuleTemplates {
-		names = append(names, name)
-	}
-	return names
-}
-
-// ListExtractionTemplates returns all extraction template names.
-func (g *GlobalConfig) ListExtractionTemplates() []string {
-	if g == nil {
-		return nil
-	}
-	names := make([]string, 0, len(g.ExtractionTemplates))
-	for name := range g.ExtractionTemplates {
-		names = append(names, name)
-	}
-	return names
 }

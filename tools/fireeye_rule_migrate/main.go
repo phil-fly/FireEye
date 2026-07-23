@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	fireeye "github.com/phil-fly/FireEye"
+	"github.com/phil-fly/FireEye/rulefile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -253,12 +254,12 @@ func migrateRules(opts migrationOptions) (migrationSummary, error) {
 	if err := validateGlobalConfigFiles(globalDirectory); err != nil {
 		return summary, err
 	}
-	globalConfig, err := fireeye.LoadGlobalConfig(globalDirectory)
+	globalConfig, err := rulefile.LoadGlobalConfig(globalDirectory)
 	if err != nil {
 		return summary, fmt.Errorf("load source global config: %w", err)
 	}
 	engine := fireeye.NewEngine()
-	if err := engine.ReplaceRules(&fireeye.RuleBundle{GlobalConfig: globalConfig, Rules: allRules}, fireeye.LoadOptions{}); err != nil {
+	if err := engine.ReplaceRules(fireeye.RuleBundle{GlobalConfig: globalConfig, Rules: allRules}, fireeye.LoadOptions{}); err != nil {
 		return summary, fmt.Errorf("validate migrated rule snapshot: %w", err)
 	}
 

@@ -10,168 +10,73 @@ import (
 	"sync/atomic"
 
 	"github.com/dlclark/regexp2"
-	log "github.com/sirupsen/logrus"
 )
 
-// RuleTree indexes rules by primary fields.
-//
-// Deprecated: RuleTree is an implementation detail retained for v0.1 source
-// compatibility. Use Engine.RuleTreeStats and Engine.RebuildRuleIndex.
-type RuleTree struct {
-	fieldNodes       map[string]*FieldNode
+// ruleTree indexes rules by primary fields.
+type ruleTree struct {
+	fieldNodes       map[string]*fieldNode
 	defaultRules     map[string]ThreatRule
 	defaultRulePairs []rulePriorityPair
-	mu               sync.RWMutex
 	ruleCount        int
 	hitCounter       *sync.Map
-	ruleCache        *MatchResultCache
+	ruleCache        *matchResultCache
 }
 
-// FieldNode stores rules for one indexed field.
-type FieldNode struct {
-	valueNodes map[string]*ValueNode
-	regexRules []*RegexNode
+type fieldNode struct {
+	valueNodes map[string]*valueNode
+	regexRules []*regexNode
 	scanRules  []rulePriorityPair
 }
 
-// ValueNode stores exact-value rules.
-type ValueNode struct {
+type valueNode struct {
 	rules            map[string]ThreatRule
 	prioritizedRules []rulePriorityPair
 }
 
-// RegexNode stores one regular expression rule.
-type RegexNode struct {
+type regexNode struct {
 	regex    *regexp2.Regexp
 	rule     ThreatRule
 	ruleID   string
 	priority Priority
 }
 
-// rulePriorityPair keeps a rule with its priority and hotness.
+// rulePriorityPair keeps a rule with its priority.
 type rulePriorityPair struct {
 	ruleID   string
 	rule     ThreatRule
 	priority Priority
-	hotness  int64
 }
 
-// NewRuleTree creates an empty rule tree.
-//
-// Deprecated: use NewEngine. Rule indexes are owned by Engine.
-func NewRuleTree() *RuleTree {
-	return &RuleTree{
-		fieldNodes:       make(map[string]*FieldNode),
+func newRuleTree() *ruleTree {
+	return &ruleTree{
+		fieldNodes:       make(map[string]*fieldNode),
 		defaultRules:     make(map[string]ThreatRule),
 		defaultRulePairs: make([]rulePriorityPair, 0),
 		hitCounter:       &sync.Map{},
-		ruleCache:        NewMatchResultCache(defaultMatchResultCacheSize),
+		ruleCache:        newMatchResultCache(defaultMatchResultCacheSize),
 	}
 }
 
-func newFieldNode() *FieldNode {
-	return &FieldNode{
-		valueNodes: make(map[string]*ValueNode),
-		regexRules: make([]*RegexNode, 0),
+func newFieldNode() *fieldNode {
+	return &fieldNode{
+		valueNodes: make(map[string]*valueNode),
+		regexRules: make([]*regexNode, 0),
 		scanRules:  make([]rulePriorityPair, 0),
 	}
 }
 
-func newValueNode() *ValueNode {
-	return &ValueNode{
+func newValueNode() *valueNode {
+	return &valueNode{
 		rules:            make(map[string]ThreatRule),
 		prioritizedRules: make([]rulePriorityPair, 0),
 	}
 }
 
-func (node *ValueNode) clone() *ValueNode {
-	if node == nil {
-		return nil
-	}
-	clone := newValueNode()
-	for ruleID, rule := range node.rules {
-		clone.rules[ruleID] = rule
-	}
-	clone.prioritizedRules = append(clone.prioritizedRules, node.prioritizedRules...)
-	return clone
-}
-
-func (node *FieldNode) clone() *FieldNode {
-	if node == nil {
-		return nil
-	}
-	clone := newFieldNode()
-	for value, valueNode := range node.valueNodes {
-		clone.valueNodes[value] = valueNode.clone()
-	}
-	for _, regexNode := range node.regexRules {
-		if regexNode == nil {
-			continue
-		}
-		copied := *regexNode
-		clone.regexRules = append(clone.regexRules, &copied)
-	}
-	clone.scanRules = append(clone.scanRules, node.scanRules...)
-	return clone
-}
-
-func cloneHitCounter(src *sync.Map) *sync.Map {
-	clone := &sync.Map{}
-	if src == nil {
-		return clone
-	}
-	src.Range(func(key, value interface{}) bool {
-		counter := &atomic.Int64{}
-		counter.Store(value.(*atomic.Int64).Load())
-		clone.Store(key, counter)
-		return true
-	})
-	return clone
-}
-
-func (tree *RuleTree) Clone() *RuleTree {
-	if tree == nil {
-		return nil
-	}
-
-	tree.mu.RLock()
-	defer tree.mu.RUnlock()
-
-	clone := &RuleTree{
-		fieldNodes:       make(map[string]*FieldNode, len(tree.fieldNodes)),
-		defaultRules:     make(map[string]ThreatRule, len(tree.defaultRules)),
-		defaultRulePairs: append([]rulePriorityPair(nil), tree.defaultRulePairs...),
-		ruleCount:        tree.ruleCount,
-		hitCounter:       cloneHitCounter(tree.hitCounter),
-		ruleCache:        tree.ruleCache.Clone(),
-	}
-
-	for fieldName, fieldNode := range tree.fieldNodes {
-		clone.fieldNodes[fieldName] = fieldNode.clone()
-	}
-	for ruleID, rule := range tree.defaultRules {
-		clone.defaultRules[ruleID] = rule
-	}
-
-	return clone
-}
-
-func ruleHotness(hitCounter *sync.Map, ruleID string) int64 {
-	if hitCounter == nil {
-		return 0
-	}
-	if value, ok := hitCounter.Load(ruleID); ok {
-		return value.(*atomic.Int64).Load()
-	}
-	return 0
-}
-
-func makeRulePriorityPair(hitCounter *sync.Map, ruleID string, rule ThreatRule, priority Priority) rulePriorityPair {
+func makeRulePriorityPair(ruleID string, rule ThreatRule, priority Priority) rulePriorityPair {
 	return rulePriorityPair{
 		ruleID:   ruleID,
 		rule:     rule,
 		priority: priority,
-		hotness:  ruleHotness(hitCounter, ruleID),
 	}
 }
 
@@ -179,9 +84,6 @@ func sortRulePairs(rules []rulePriorityPair) {
 	sort.Slice(rules, func(i, j int) bool {
 		if rules[i].priority != rules[j].priority {
 			return rules[i].priority > rules[j].priority
-		}
-		if rules[i].hotness != rules[j].hotness {
-			return rules[i].hotness > rules[j].hotness
 		}
 		return rules[i].ruleID < rules[j].ruleID
 	})
@@ -213,7 +115,7 @@ func selectRuleForPrimaryField(rules map[string]Rule, fieldName string) (string,
 	return "", Rule{}, false
 }
 
-func (tree *RuleTree) ensureFieldNode(fieldName string) *FieldNode {
+func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {
 	fieldNode, ok := tree.fieldNodes[fieldName]
 	if !ok {
 		fieldNode = newFieldNode()
@@ -222,9 +124,13 @@ func (tree *RuleTree) ensureFieldNode(fieldName string) *FieldNode {
 	return fieldNode
 }
 
-func (tree *RuleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule) {
+func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule) {
 	fieldNode := tree.ensureFieldNode(fieldName)
-	rulePair := makeRulePriorityPair(tree.hitCounter, ruleID, rule, priority)
+	rulePair := makeRulePriorityPair(ruleID, rule, priority)
+	if pattern.Sensitivity {
+		fieldNode.scanRules = append(fieldNode.scanRules, rulePair)
+		return
+	}
 
 	switch pattern.Type {
 	case MatchString:
@@ -252,11 +158,10 @@ func (tree *RuleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 
 			re, err := compileRegexPattern(patternStr)
 			if err != nil {
-				log.Warnf("compile regexp failed: %s, rule_id=%s, error=%v", patternStr, ruleID, err)
 				continue
 			}
 
-			fieldNode.regexRules = append(fieldNode.regexRules, &RegexNode{
+			fieldNode.regexRules = append(fieldNode.regexRules, &regexNode{
 				regex:    re,
 				rule:     rule,
 				ruleID:   ruleID,
@@ -268,21 +173,16 @@ func (tree *RuleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 	}
 }
 
-// BuildRuleTree builds a new indexed rule tree.
-//
-// Deprecated: indexes are maintained automatically. Use RebuildRuleIndex when
-// an explicit rebuild is required.
-func (tm *Engine) BuildRuleTree() *RuleTree {
-	tree := NewRuleTree()
-	primaryFields := tm.primaryFields
+func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCache) *ruleTree {
+	tree := newRuleTree()
 
-	for _, priorityCache := range tm.priorityRuleCaches {
+	for _, priorityCache := range priorityRuleCaches {
 		if priorityCache.ruleCache.Length() == 0 {
 			continue
 		}
 
 		priority := priorityCache.priority
-		priorityCache.ruleCache.Scan(func(ruleID string, rule ThreatRule) bool {
+		priorityCache.ruleCache.scan(func(ruleID string, rule ThreatRule) bool {
 			indexed := false
 			needsDefault := false
 
@@ -306,7 +206,7 @@ func (tm *Engine) BuildRuleTree() *RuleTree {
 			}
 
 			if needsDefault || !indexed {
-				rulePair := makeRulePriorityPair(tree.hitCounter, ruleID, rule, priority)
+				rulePair := makeRulePriorityPair(ruleID, rule, priority)
 				tree.defaultRulePairs = append(tree.defaultRulePairs, rulePair)
 				tree.defaultRules[ruleID] = rule
 			}
@@ -318,39 +218,11 @@ func (tm *Engine) BuildRuleTree() *RuleTree {
 
 	tree.sortAllRules()
 
-	compoundFieldCount := 0
-	for fieldName := range tree.fieldNodes {
-		if strings.Contains(fieldName, "|") {
-			compoundFieldCount++
-		}
-	}
-
-	log.Infof("rule tree built: fields=%d compound_fields=%d rules=%d default_rules=%d",
-		len(tree.fieldNodes), compoundFieldCount, tree.ruleCount, len(tree.defaultRules))
-
-	log.Debugf("loaded rule index:")
-	for fieldName, fieldNode := range tree.fieldNodes {
-		for value, valueNode := range fieldNode.valueNodes {
-			for ruleID := range valueNode.rules {
-				log.Debugf("field[%s] value[%s] -> rule_id=%s", fieldName, value, ruleID)
-			}
-		}
-		for _, regexNode := range fieldNode.regexRules {
-			log.Debugf("field[%s] regexp -> rule_id=%s", fieldName, regexNode.ruleID)
-		}
-		for _, rulePair := range fieldNode.scanRules {
-			log.Debugf("field[%s] scan -> rule_id=%s", fieldName, rulePair.ruleID)
-		}
-	}
-	for ruleID := range tree.defaultRules {
-		log.Debugf("default rule -> rule_id=%s", ruleID)
-	}
-
 	return tree
 }
 
-// sortAllRules orders all rule lists by priority and hotness.
-func (tree *RuleTree) sortAllRules() {
+// sortAllRules orders rules by priority and then by stable rule ID.
+func (tree *ruleTree) sortAllRules() {
 	sortRulePairs(tree.defaultRulePairs)
 
 	for _, fieldNode := range tree.fieldNodes {
@@ -364,65 +236,52 @@ func (tree *RuleTree) sortAllRules() {
 			if fieldNode.regexRules[i].priority != fieldNode.regexRules[j].priority {
 				return fieldNode.regexRules[i].priority > fieldNode.regexRules[j].priority
 			}
-			leftHotness := ruleHotness(tree.hitCounter, fieldNode.regexRules[i].ruleID)
-			rightHotness := ruleHotness(tree.hitCounter, fieldNode.regexRules[j].ruleID)
-			if leftHotness != rightHotness {
-				return leftHotness > rightHotness
-			}
 			return fieldNode.regexRules[i].ruleID < fieldNode.regexRules[j].ruleID
 		})
 	}
 }
 
-// TreeStats returns rule-tree inspection data.
-//
-// Deprecated: use Engine.RuleTreeStats.
-func (tree *RuleTree) TreeStats() map[string]interface{} {
-	tree.mu.RLock()
-	defer tree.mu.RUnlock()
-
-	fieldStats := make(map[string]map[string]int)
+func (tree *ruleTree) stats() IndexStats {
+	fieldStats := make(map[string]FieldIndexStats)
 	for fieldName, fieldNode := range tree.fieldNodes {
-		fieldStats[fieldName] = map[string]int{
-			"exact_match_rules": len(fieldNode.valueNodes),
-			"regexp_rules":      len(fieldNode.regexRules),
-			"scan_rules":        len(fieldNode.scanRules),
+		fieldStats[fieldName] = FieldIndexStats{
+			ExactMatchRules: len(fieldNode.valueNodes),
+			RegexpRules:     len(fieldNode.regexRules),
+			ScanRules:       len(fieldNode.scanRules),
 		}
 	}
 
-	type ruleHitCount struct {
-		ID    string
-		Count int64
-	}
-
-	hotRules := make([]ruleHitCount, 0)
+	hotRules := make([]RuleHitStats, 0)
 	tree.hitCounter.Range(func(key, value interface{}) bool {
 		ruleID := key.(string)
 		count := value.(*atomic.Int64).Load()
 		if count > 0 {
-			hotRules = append(hotRules, ruleHitCount{ID: ruleID, Count: count})
+			hotRules = append(hotRules, RuleHitStats{RuleID: ruleID, Count: count})
 		}
 		return true
 	})
 
 	sort.Slice(hotRules, func(i, j int) bool {
-		return hotRules[i].Count > hotRules[j].Count
+		if hotRules[i].Count != hotRules[j].Count {
+			return hotRules[i].Count > hotRules[j].Count
+		}
+		return hotRules[i].RuleID < hotRules[j].RuleID
 	})
 
 	if len(hotRules) > 10 {
 		hotRules = hotRules[:10]
 	}
 
-	return map[string]interface{}{
-		"rule_count":       tree.ruleCount,
-		"default_rules":    len(tree.defaultRules),
-		"field_stats":      fieldStats,
-		"hot_rules_top_10": hotRules,
+	return IndexStats{
+		RuleCount:        tree.ruleCount,
+		DefaultRuleCount: len(tree.defaultRules),
+		Fields:           fieldStats,
+		HotRules:         hotRules,
 	}
 }
 
 // updateHitCount increments one rule's hit counter.
-func (tree *RuleTree) updateHitCount(ruleID string) {
+func (tree *ruleTree) updateHitCount(ruleID string) {
 	value, _ := tree.hitCounter.LoadOrStore(ruleID, &atomic.Int64{})
 	value.(*atomic.Int64).Add(1)
 }

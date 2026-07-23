@@ -26,7 +26,7 @@ func ExampleEngine_Detect() {
 		panic(err)
 	}
 
-	result := engine.Detect(map[string]string{"Path": "/admin/login"}, false)
+	result := engine.Detect(map[string]string{"Path": "/admin/login"})
 	fmt.Println(result.Matched, result.RuleID)
 	// Output: true admin-path-probe
 }
