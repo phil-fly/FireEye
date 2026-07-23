@@ -1,0 +1,30 @@
+id: multi-shape-web-request
+meta:
+  title: Multi-shape web request
+  author: example
+  description: Match either supported request shape as one logical rule.
+enabled: true
+priority: 50
+groups:
+  - logic: AND
+    rules:
+      Method:
+        type: string
+        data: [GET]
+      Path:
+        type: string
+        data: [/first]
+  - logic: AND
+    rules:
+      Method:
+        type: string
+        data: [POST]
+      Path:
+        type: string
+        data: [/second]
+source: custom
+system: web
+level: medium
+tags:
+  - type.multi-shape
+event_type: Service Probing

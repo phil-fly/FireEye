@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+module_input="${1:-.}"
+module_root="$(cd "$module_input" && pwd)"
+consumer_root="$(mktemp -d "${TMPDIR:-/tmp}/fireeye-consumer.XXXXXX")"
+
+cleanup() {
+	rm -rf "$consumer_root"
+}
+trap cleanup EXIT
+
+cd "$consumer_root"
+go mod init example.com/fireeye-consumer >/dev/null
+go mod edit -require=github.com/phil-fly/FireEye@v0.0.0
+go mod edit -replace=github.com/phil-fly/FireEye="$module_root"
+
+cat >main.go <<'EOF'
+package main
+
+import (
+	"fmt"
+
+	fireeye "github.com/phil-fly/FireEye"
+)
+
+func main() {
+	bundle, err := fireeye.DecodeRuleBundle([]byte(`
+id: external-consumer-check
+meta:
+  title: External consumer check
+enabled: true
+priority: 75
+rules:
+  Path:
+    type: contains
+    data: [/admin]
+`))
+	if err != nil {
+		panic(err)
+	}
+	if !bundle.Rules[0].HasExplicitPriority() {
+		panic("decoded priority was not marked explicit")
+	}
+	if err := (fireeye.Rule{Type: fireeye.MatchRegexp, Values: []any{`^/admin`}}).Validate(); err != nil {
+		panic(err)
+	}
+
+	extractionRule := fireeye.ThreatRule{Extraction: map[string]fireeye.ExtractionNode{
+		"token": {
+			Field: "Body",
+			Rules: []fireeye.ExtractionRule{{Type: fireeye.ExtractionGJSON, Expression: "token"}},
+		},
+	}}
+	if extracted := extractionRule.ExtractFields(map[string]string{"Body": `{"token":"secret"}`}); len(extracted) != 1 || extracted["token"] != "secret" {
+		panic(fmt.Sprintf("unexpected extraction result: %#v", extracted))
+	}
+
+	engine := fireeye.NewEngine()
+	if err := engine.ReplaceRules(bundle, fireeye.LoadOptions{}); err != nil {
+		panic(err)
+	}
+
+	result := engine.Detect(map[string]string{"Path": "/admin/login"}, false)
+	if !result.Matched || result.RuleID != "external-consumer-check" {
+		panic(fmt.Sprintf("unexpected detection result: matched=%t rule_id=%q", result.Matched, result.RuleID))
+	}
+	if stats := engine.RuleTreeStats(); stats == nil || stats["rule_count"] != 1 {
+		panic(fmt.Sprintf("unexpected rule tree stats: %#v", stats))
+	}
+	engine.RebuildRuleIndex()
+	if result := engine.Detect(map[string]string{"Path": "/admin/login"}, false); !result.Matched {
+		panic("detection failed after index rebuild")
+	}
+	fmt.Println(result.RuleID)
+}
+EOF
+
+go mod tidy
+result="$(go run .)"
+if [[ "$result" != "external-consumer-check" ]]; then
+	printf 'unexpected external consumer output: %s\n' "$result" >&2
+	exit 1
+fi
+
+printf 'external module verification passed: %s\n' "$result"
