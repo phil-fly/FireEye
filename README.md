@@ -122,7 +122,10 @@ errors rather than silently ignored configuration.
 
 `Detect` returns a neutral `DetectionResult` containing the parent rule ID,
 metadata, tags, extracted fields, and detection state. `DetectDetailed` also
-returns the matched parent rule. Neither API selects or executes an action.
+returns the matched parent rule. `DetectAllDetailed` returns a caller-limited,
+deterministically ordered set of every fully matched rule when post-detection
+policy needs more than the single engine winner. None of these APIs selects or
+executes an action.
 
 ## Public API Boundary
 
@@ -132,10 +135,12 @@ The stable business-facing API includes:
   single field rule;
 - `ThreatRule.ExtractFields` for running configured extraction flows without
   constructing a detection result;
-- `Engine.Detect` and `Engine.DetectDetailed` as the only detection-result
-  construction entry points;
+- `Engine.Detect` and `Engine.DetectDetailed` for the deterministic single
+  winner, and `Engine.DetectAllDetailed` for detailed multi-match detection;
 - `Engine.DetectWithOptions` and `Engine.DetectDetailedWithOptions` when
-  sensitive-field behavior should be explicit at the call site;
+  sensitive-field behavior should be explicit at the call site, plus
+  `Engine.DetectAllDetailedWithOptions` for the same behavior across all
+  matches;
 - `Engine.IndexStats` for a typed index statistics snapshot and
   `Engine.RebuildIndex` for an explicit rebuild when operational tooling
   needs one;
@@ -151,6 +156,12 @@ stored explicit-priority flag are implementation details.
 predicate match when that field exists without comparing configured values.
 `Detect(event)` uses normal value comparison. Call `DetectWithOptions` only
 when presence matching is required.
+
+Multi-match results are ordered by priority descending and RuleID ascending.
+A positive `MaxMatches` limits retained and returned matches; `TotalMatches`
+still reports the complete count and `Truncated` reports overflow. Values less
+than one return every match. Source-file order and final policy selection remain
+caller responsibilities.
 
 ## Legacy Rule Migration
 

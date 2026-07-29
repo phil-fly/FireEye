@@ -128,10 +128,10 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 	return ThreatRule{}, false, matchAttemptCount
 }
 
-func (tm *Engine) matchCandidates(event map[string]string, sensitivityMode bool) ([]ThreatRule, int) {
+func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMatches int) ([]ThreatRule, int, int) {
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
-		return nil, 0
+		return nil, 0, 0
 	}
 	tree := state.ruleTree
 	candidatesByID := make(map[string]rulePriorityPair)
@@ -167,7 +167,12 @@ func (tm *Engine) matchCandidates(event map[string]string, sensitivityMode bool)
 	for fieldName := range event {
 		existingFields[fieldName] = true
 	}
-	matched := make([]ThreatRule, 0)
+	retainedCapacity := len(candidates)
+	if maxMatches > 0 && retainedCapacity > maxMatches {
+		retainedCapacity = maxMatches
+	}
+	matched := make([]ThreatRule, 0, retainedCapacity)
+	totalMatches := 0
 	attemptedRules := 0
 	for _, candidate := range candidates {
 		if !tm.checkRequiredFields(candidate.rule, existingFields) {
@@ -178,9 +183,12 @@ func (tm *Engine) matchCandidates(event map[string]string, sensitivityMode bool)
 			continue
 		}
 		tree.updateHitCount(candidate.ruleID)
-		matched = append(matched, candidate.rule)
+		totalMatches++
+		if maxMatches < 1 || len(matched) < maxMatches {
+			matched = append(matched, candidate.rule)
+		}
 	}
-	return matched, attemptedRules
+	return matched, totalMatches, attemptedRules
 }
 
 // checkRequiredFields checks whether event data contains fields needed by a rule.

@@ -46,35 +46,30 @@ func (t *Engine) DetectDetailedWithOptions(eventData map[string]string, opts Det
 	return result, cloneThreatRule(matchedRule)
 }
 
-// DetectCandidatesDetailed returns a bounded, stable list of every rule that
-// fully matches the event. Returned rules are clones and can be safely mutated.
-func (t *Engine) DetectCandidatesDetailed(eventData map[string]string, maxCandidates int) CandidateDetectionResult {
-	return t.DetectCandidatesDetailedWithOptions(eventData, CandidateDetectionOptions{MaxCandidates: maxCandidates})
+// DetectAllDetailed returns a deterministic list of fully matched rules.
+// A positive maxMatches limits the returned list while TotalMatches remains
+// complete. Returned rules are clones and can be safely mutated.
+func (t *Engine) DetectAllDetailed(eventData map[string]string, maxMatches int) MultiDetectionResult {
+	return t.DetectAllDetailedWithOptions(eventData, MultiDetectionOptions{MaxMatches: maxMatches})
 }
 
-// DetectCandidatesDetailedWithOptions is the configurable multi-candidate API.
-func (t *Engine) DetectCandidatesDetailedWithOptions(eventData map[string]string, opts CandidateDetectionOptions) CandidateDetectionResult {
+// DetectAllDetailedWithOptions is the configurable detailed multi-match API.
+func (t *Engine) DetectAllDetailedWithOptions(eventData map[string]string, opts MultiDetectionOptions) MultiDetectionResult {
 	checkStartTime := time.Now()
-	rules, attemptedRules := t.matchCandidates(eventData, opts.SensitiveFieldsMatchByPresence)
+	rules, totalMatches, attemptedRules := t.matchAll(eventData, opts.SensitiveFieldsMatchByPresence, opts.MaxMatches)
 	processingTimeUs := time.Since(checkStartTime).Microseconds()
 
-	result := CandidateDetectionResult{
-		TotalMatches:         len(rules),
+	result := MultiDetectionResult{
+		Matches:              make([]DetectionMatch, 0, len(rules)),
+		TotalMatches:         totalMatches,
+		Truncated:            totalMatches > len(rules),
 		AttemptedRules:       attemptedRules,
 		ProcessingTimeMicros: processingTimeUs,
 	}
-	limit := len(rules)
-	if opts.MaxCandidates > 0 && limit > opts.MaxCandidates {
-		limit = opts.MaxCandidates
-		result.Truncated = true
-	}
-	result.Candidates = make([]MatchCandidate, 0, limit)
-	for index, rule := range rules[:limit] {
-		result.Candidates = append(result.Candidates, MatchCandidate{
-			Detection:   rule.buildDetectionResult(eventData, processingTimeUs, attemptedRules),
-			Rule:        cloneThreatRule(rule),
-			Priority:    rule.Priority,
-			StableOrder: index,
+	for _, rule := range rules {
+		result.Matches = append(result.Matches, DetectionMatch{
+			Detection: rule.buildDetectionResult(eventData, processingTimeUs, attemptedRules),
+			Rule:      cloneThreatRule(rule),
 		})
 	}
 	return result

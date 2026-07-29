@@ -46,6 +46,14 @@ rules:
 	if !bundle.Rules[0].HasExplicitPriority() {
 		panic("decoded priority was not marked explicit")
 	}
+	bundle.Rules = append(bundle.Rules, fireeye.ThreatRule{
+		ID:       "external-consumer-overlap",
+		Enabled:  true,
+		Priority: fireeye.PriorityMedium,
+		Rules: map[string]fireeye.Rule{
+			"Path": {Type: fireeye.MatchContains, Values: []any{"/admin"}},
+		},
+	})
 	if err := (fireeye.Rule{Type: fireeye.MatchRegexp, Values: []any{`^/admin`}}).Validate(); err != nil {
 		panic(err)
 	}
@@ -78,7 +86,11 @@ rules:
 	if !result.Matched || result.RuleID != "external-consumer-check" {
 		panic(fmt.Sprintf("unexpected detection result: matched=%t rule_id=%q", result.Matched, result.RuleID))
 	}
-	if stats := engine.IndexStats(); stats.RuleCount != 1 {
+	matches := engine.DetectAllDetailed(event, 1)
+	if matches.TotalMatches != 2 || !matches.Truncated || len(matches.Matches) != 1 || matches.Matches[0].Rule.ID != "external-consumer-check" {
+		panic(fmt.Sprintf("unexpected multi-detection result: %#v", matches))
+	}
+	if stats := engine.IndexStats(); stats.RuleCount != 2 {
 		panic(fmt.Sprintf("unexpected rule tree stats: %#v", stats))
 	}
 	engine.RebuildIndex()

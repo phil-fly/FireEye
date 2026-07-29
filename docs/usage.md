@@ -17,7 +17,7 @@ does not model or execute responses, routes, actions, alerts, or blocking.
 
 Stable operation-level entry points are `ThreatRule.Validate`, `Rule.Validate`,
 `ThreatRule.ExtractFields`, `ThreatRule.HasExplicitPriority`, `Engine.Detect`,
-`Engine.DetectDetailed`, `Engine.IndexStats`, and
+`Engine.DetectDetailed`, `Engine.DetectAllDetailed`, `Engine.IndexStats`, and
 `Engine.RebuildIndex`. Internal capability checks, extraction dispatch,
 detection-result assembly, mutable rule-tree objects, and decoded priority
 presence state are not part of the stable contract.
@@ -150,6 +150,31 @@ own `DetectionResult` construction.
 processing time, and attempted-rule count. `DetectDetailed` additionally returns
 a cloned matched `ThreatRule` for callers that need full detection context.
 
+Use `DetectAllDetailed` when caller-owned policy must inspect every rule that
+actually matches rather than only the first deterministic winner:
+
+```go
+result := engine.DetectAllDetailed(event, 64)
+if result.Truncated {
+    return fmt.Errorf("too many matches: %d", result.TotalMatches)
+}
+for _, match := range result.Matches {
+    // Apply caller-owned policy using match.Detection and match.Rule.
+}
+```
+
+Matches are ordered by priority descending and RuleID ascending. The slice
+position is the ordering contract; source-file order is not. A positive limit
+bounds retained and returned rules while the engine still evaluates all
+reachable candidates to produce complete `TotalMatches` and `Truncated`
+values. Values less than one explicitly request every match.
+
+Detailed multi-match detection deep-clones every returned rule and does not use
+the single-winner result cache. It therefore costs more than `Detect` and should
+be used only when the caller genuinely needs multiple matches. Every fully
+matched rule increments its observational hit counter, including matches
+omitted from a truncated result.
+
 The package stops at this boundary. A tag such as `type.deception` is returned as
 ordinary metadata and does not trigger response generation or any business
 action.
@@ -161,6 +186,9 @@ result := engine.DetectWithOptions(event, fireeye.DetectionOptions{
     SensitiveFieldsMatchByPresence: true,
 })
 ```
+
+Use `DetectAllDetailedWithOptions` with `MultiDetectionOptions` when the same
+sensitive-field behavior is required for multi-match detection.
 
 With this option disabled, sensitive fields compare configured values like any
 other matcher. With it enabled, a sensitive predicate matches by field

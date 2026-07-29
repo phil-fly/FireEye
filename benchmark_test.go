@@ -39,6 +39,16 @@ func BenchmarkDetectContainsRule(b *testing.B) {
 	}
 }
 
+func BenchmarkDetectAllDetailedContainsRules(b *testing.B) {
+	engine := benchmarkEngine(b)
+	event := map[string]string{"Path": "/api/probe/099"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = engine.DetectAllDetailed(event, 16)
+	}
+}
+
 func BenchmarkGenerateCacheKey(b *testing.B) {
 	event := map[string]string{
 		"Method":      "POST",

@@ -99,6 +99,47 @@ func TestEngineStateUpdatesUseCopyOnWrite(t *testing.T) {
 	}
 }
 
+func TestDetectAllDetailedUsesCoherentSnapshotsDuringUpdates(t *testing.T) {
+	engine := NewEngine()
+	if err := engine.ReplaceRules(RuleBundle{Rules: []ThreatRule{
+		{ID: "path", Enabled: true, Priority: PriorityHigh, Rules: map[string]Rule{"Path": {Type: MatchString, Values: []any{"/same"}}}},
+		{ID: "method", Enabled: true, Priority: PriorityMedium, Rules: map[string]Rule{"Method": {Type: MatchString, Values: []any{"POST"}}}},
+	}}, LoadOptions{}); err != nil {
+		t.Fatalf("ReplaceRules: %v", err)
+	}
+
+	const iterations = 250
+	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			if i%2 == 0 {
+				engine.SetPrimaryFields([]string{"Path"})
+			} else {
+				engine.SetPrimaryFields([]string{"Method"})
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			result := engine.DetectAllDetailed(map[string]string{"Path": "/same", "Method": "POST"}, 2)
+			if result.TotalMatches != 2 || len(result.Matches) != 2 || result.Matches[0].Rule.ID != "path" || result.Matches[1].Rule.ID != "method" {
+				errCh <- fmt.Errorf("incoherent multi-match result: %+v", result)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+}
+
 func TestZeroValueEngineCanReplaceRules(t *testing.T) {
 	var engine Engine
 	if err := engine.ReplaceRules(RuleBundle{Rules: []ThreatRule{{
