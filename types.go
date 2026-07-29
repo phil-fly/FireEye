@@ -55,6 +55,32 @@ type DetectionOptions struct {
 	SensitiveFieldsMatchByPresence bool
 }
 
+// CandidateDetectionOptions controls one multi-candidate detection operation.
+type CandidateDetectionOptions struct {
+	DetectionOptions
+
+	// MaxCandidates limits the returned candidate slice. Values less than one
+	// return every match. TotalMatches always reports the complete match count.
+	MaxCandidates int
+}
+
+// MatchCandidate is one fully matched rule and its isolated detection result.
+type MatchCandidate struct {
+	Detection   DetectionResult `json:"detection"`
+	Rule        ThreatRule      `json:"rule"`
+	Priority    Priority        `json:"priority"`
+	StableOrder int             `json:"stable_order"`
+}
+
+// CandidateDetectionResult reports all returned matches and overflow state.
+type CandidateDetectionResult struct {
+	Candidates           []MatchCandidate `json:"candidates"`
+	TotalMatches         int              `json:"total_matches"`
+	Truncated            bool             `json:"truncated"`
+	AttemptedRules       int              `json:"attempted_rules"`
+	ProcessingTimeMicros int64            `json:"processing_time_us"`
+}
+
 // IndexStats is a read-only snapshot of the engine's match index.
 type IndexStats struct {
 	RuleCount        int                        `json:"rule_count"`

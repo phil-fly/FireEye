@@ -128,6 +128,61 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 	return ThreatRule{}, false, matchAttemptCount
 }
 
+func (tm *Engine) matchCandidates(event map[string]string, sensitivityMode bool) ([]ThreatRule, int) {
+	state := tm.stateSnapshot()
+	if state == nil || state.ruleTree == nil {
+		return nil, 0
+	}
+	tree := state.ruleTree
+	candidatesByID := make(map[string]rulePriorityPair)
+	addCandidates := func(candidates []rulePriorityPair) {
+		for _, candidate := range candidates {
+			candidatesByID[candidate.ruleID] = candidate
+		}
+	}
+
+	for _, fieldName := range state.primaryFields {
+		fieldNode, exists := tree.fieldNodes[fieldName]
+		if !exists {
+			continue
+		}
+		for _, sourceField := range strings.Split(fieldName, "|") {
+			sourceField = strings.TrimSpace(sourceField)
+			fieldValue, present := event[sourceField]
+			if sourceField == "" || !present || fieldValue == "" {
+				continue
+			}
+			addCandidates(tm.collectFieldCandidates(fieldNode, fieldValue, tree))
+		}
+	}
+	addCandidates(tree.defaultRulePairs)
+
+	candidates := make([]rulePriorityPair, 0, len(candidatesByID))
+	for _, candidate := range candidatesByID {
+		candidates = append(candidates, candidate)
+	}
+	sortRulePairs(candidates)
+
+	existingFields := make(map[string]bool, len(event))
+	for fieldName := range event {
+		existingFields[fieldName] = true
+	}
+	matched := make([]ThreatRule, 0)
+	attemptedRules := 0
+	for _, candidate := range candidates {
+		if !tm.checkRequiredFields(candidate.rule, existingFields) {
+			continue
+		}
+		attemptedRules++
+		if !candidate.rule.match(event, sensitivityMode) {
+			continue
+		}
+		tree.updateHitCount(candidate.ruleID)
+		matched = append(matched, candidate.rule)
+	}
+	return matched, attemptedRules
+}
+
 // checkRequiredFields checks whether event data contains fields needed by a rule.
 func (tm *Engine) checkRequiredFields(rule ThreatRule, existingFields map[string]bool) bool {
 	if len(rule.Groups) == 0 {

@@ -46,6 +46,40 @@ func (t *Engine) DetectDetailedWithOptions(eventData map[string]string, opts Det
 	return result, cloneThreatRule(matchedRule)
 }
 
+// DetectCandidatesDetailed returns a bounded, stable list of every rule that
+// fully matches the event. Returned rules are clones and can be safely mutated.
+func (t *Engine) DetectCandidatesDetailed(eventData map[string]string, maxCandidates int) CandidateDetectionResult {
+	return t.DetectCandidatesDetailedWithOptions(eventData, CandidateDetectionOptions{MaxCandidates: maxCandidates})
+}
+
+// DetectCandidatesDetailedWithOptions is the configurable multi-candidate API.
+func (t *Engine) DetectCandidatesDetailedWithOptions(eventData map[string]string, opts CandidateDetectionOptions) CandidateDetectionResult {
+	checkStartTime := time.Now()
+	rules, attemptedRules := t.matchCandidates(eventData, opts.SensitiveFieldsMatchByPresence)
+	processingTimeUs := time.Since(checkStartTime).Microseconds()
+
+	result := CandidateDetectionResult{
+		TotalMatches:         len(rules),
+		AttemptedRules:       attemptedRules,
+		ProcessingTimeMicros: processingTimeUs,
+	}
+	limit := len(rules)
+	if opts.MaxCandidates > 0 && limit > opts.MaxCandidates {
+		limit = opts.MaxCandidates
+		result.Truncated = true
+	}
+	result.Candidates = make([]MatchCandidate, 0, limit)
+	for index, rule := range rules[:limit] {
+		result.Candidates = append(result.Candidates, MatchCandidate{
+			Detection:   rule.buildDetectionResult(eventData, processingTimeUs, attemptedRules),
+			Rule:        cloneThreatRule(rule),
+			Priority:    rule.Priority,
+			StableOrder: index,
+		})
+	}
+	return result
+}
+
 func (t *Engine) detect(eventData map[string]string, sensitivityMode bool) (DetectionResult, ThreatRule) {
 	var matchedRule ThreatRule
 	checkStartTime := time.Now()
