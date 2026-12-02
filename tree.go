@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,9 +18,22 @@ type ruleTree struct {
 	fieldNodes       map[string]*fieldNode
 	defaultRules     map[string]ThreatRule
 	defaultRulePairs []rulePriorityPair
-	ruleCount        int
-	hitCounter       *sync.Map
-	ruleCache        *matchResultCache
+	// groupRegexCounts tracks how many regex conditions each indexed
+	// (ruleID, groupIndex) pair carries. It lets the matcher skip regex
+	// evaluation for groups whose value conditions have not all hit yet.
+	groupRegexCounts map[string]int
+	// groupedConditions reports whether any group indexed more than one
+	// condition. Trees where every group indexed at most one condition can
+	// use the direct per-field verification fast path.
+	groupedConditions bool
+	ruleCount         int
+	hitCounter        *sync.Map
+	ruleCache         *matchResultCache
+}
+
+// groupRefKey builds the groupRegexCounts map key for one rule group.
+func groupRefKey(ruleID string, groupIndex int) string {
+	return ruleID + "\x1f" + strconv.Itoa(groupIndex)
 }
 
 type fieldNode struct {
@@ -34,17 +48,29 @@ type valueNode struct {
 }
 
 type regexNode struct {
-	regex    *regexp2.Regexp
-	rule     ThreatRule
-	ruleID   string
-	priority Priority
+	regex              *regexp2.Regexp
+	rule               ThreatRule
+	ruleID             string
+	priority           Priority
+	groupIndex         int
+	groupIndexedFields int
+	condKey            string
+	groupKey           string
 }
 
-// rulePriorityPair keeps a rule with its priority.
+// rulePriorityPair keeps a rule with its priority. groupIndex identifies the
+// matched-rule group that produced this indexed entry, groupIndexedFields
+// records how many primary fields of that group were indexed, and condKey
+// identifies the specific condition within the group. Entries with
+// groupIndexedFields == 0 always stay candidates (legacy default-bucket
+// behaviour).
 type rulePriorityPair struct {
-	ruleID   string
-	rule     ThreatRule
-	priority Priority
+	ruleID             string
+	rule               ThreatRule
+	priority           Priority
+	groupIndex         int
+	groupIndexedFields int
+	condKey            string
 }
 
 func newRuleTree() *ruleTree {
@@ -52,6 +78,7 @@ func newRuleTree() *ruleTree {
 		fieldNodes:       make(map[string]*fieldNode),
 		defaultRules:     make(map[string]ThreatRule),
 		defaultRulePairs: make([]rulePriorityPair, 0),
+		groupRegexCounts: make(map[string]int),
 		hitCounter:       &sync.Map{},
 		ruleCache:        newMatchResultCache(defaultMatchResultCacheSize),
 	}
@@ -80,6 +107,101 @@ func makeRulePriorityPair(ruleID string, rule ThreatRule, priority Priority) rul
 	}
 }
 
+// indexConditionKey fingerprints one rule condition (field plus values) so the
+// builder can count how many groups of a rule share it.
+func indexConditionKey(ruleField string, values []any) string {
+	var keyBuilder strings.Builder
+	keyBuilder.WriteString(ruleField)
+	for _, value := range values {
+		text, _ := value.(string)
+		keyBuilder.WriteByte(0x1f)
+		keyBuilder.WriteString(text)
+	}
+	return keyBuilder.String()
+}
+
+// rawValueCondition reports whether an indexed hit on the raw event value
+// implies the condition holds. Negated, value-extracted, or extraction-flow
+// conditions can match without such a hit and must not drive prefiltering.
+func rawValueCondition(pattern Rule) bool {
+	return !pattern.Negate && !pattern.ValueExtraction && len(pattern.Extraction) == 0
+}
+
+// ruleFieldCoversPrimaryField reports whether a rule condition keyed by
+// ruleField (possibly compound, for example "Path|URI") can match on the given
+// primary field.
+func ruleFieldCoversPrimaryField(ruleField, fieldName string) bool {
+	if ruleField == fieldName {
+		return true
+	}
+	for _, subField := range strings.Split(ruleField, "|") {
+		if strings.TrimSpace(subField) == fieldName {
+			return true
+		}
+	}
+	for _, subField := range strings.Split(fieldName, "|") {
+		if strings.TrimSpace(subField) == ruleField {
+			return true
+		}
+	}
+	return false
+}
+
+// plannedChoice is one primary-field representation of a rule condition.
+type plannedChoice struct {
+	fieldName string
+	pattern   Rule
+	condKey   string
+}
+
+// plannedGroupIndex describes how one group of a rule can be indexed.
+type plannedGroupIndex struct {
+	logic           GroupLogic
+	representations map[string][]plannedChoice
+	totalConditions int
+}
+
+// planRuleGroupIndexes resolves, for every group of a rule, the primary-field
+// representations of each raw-value condition, and counts how many groups of
+// the rule share each condition. Compound conditions (for example
+// "RawQuery|URI") keep one representation per sub-field so a hit on any of
+// them satisfies the condition.
+func planRuleGroupIndexes(primaryFields []string, ruleSets []ruleSet) ([]plannedGroupIndex, map[string]int) {
+	plans := make([]plannedGroupIndex, len(ruleSets))
+	conditionFreq := make(map[string]int)
+	for ruleSetIndex, ruleSet := range ruleSets {
+		plan := plannedGroupIndex{
+			logic:           ruleSet.logic,
+			representations: make(map[string][]plannedChoice),
+			totalConditions: len(ruleSet.rules),
+		}
+		conditionKeys := make(map[string]string)
+		for _, fieldName := range primaryFields {
+			for ruleField, pattern := range ruleSet.rules {
+				if !ruleFieldCoversPrimaryField(ruleField, fieldName) {
+					continue
+				}
+				if pattern.Type == MatchExists || !rawValueCondition(pattern) {
+					continue
+				}
+				condKey, known := conditionKeys[ruleField]
+				if !known {
+					condKey = indexConditionKey(ruleField, pattern.Values)
+					conditionKeys[ruleField] = condKey
+					conditionFreq[condKey]++
+				}
+				plan.representations[ruleField] = append(plan.representations[ruleField], plannedChoice{
+					fieldName: fieldName,
+					pattern:   pattern,
+					condKey:   condKey,
+				})
+			}
+		}
+		plans[ruleSetIndex] = plan
+	}
+	return plans, conditionFreq
+}
+
 func sortRulePairs(rules []rulePriorityPair) {
 	sort.Slice(rules, func(i, j int) bool {
 		if rules[i].priority != rules[j].priority {
@@ -87,32 +209,6 @@ func sortRulePairs(rules []rulePriorityPair) {
 		}
 		return rules[i].ruleID < rules[j].ruleID
 	})
-}
-
-func selectRuleForPrimaryField(rules map[string]Rule, fieldName string) (string, Rule, bool) {
-	if pattern, ok := rules[fieldName]; ok {
-		return fieldName, pattern, true
-	}
-
-	for _, subField := range strings.Split(fieldName, "|") {
-		subField = strings.TrimSpace(subField)
-		if subField == "" {
-			continue
-		}
-		if pattern, ok := rules[subField]; ok {
-			return subField, pattern, true
-		}
-	}
-
-	for ruleField, pattern := range rules {
-		for _, subField := range strings.Split(ruleField, "|") {
-			if strings.TrimSpace(subField) == fieldName {
-				return ruleField, pattern, true
-			}
-		}
-	}
-
-	return "", Rule{}, false
 }
 
 func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {
@@ -124,9 +220,16 @@ func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {
 	return fieldNode
 }
 
-func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule) {
+func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule, groupIndex, groupIndexedFields int, condKey string) {
 	fieldNode := tree.ensureFieldNode(fieldName)
-	rulePair := makeRulePriorityPair(ruleID, rule, priority)
+	rulePair := rulePriorityPair{
+		ruleID:             ruleID,
+		rule:               rule,
+		priority:           priority,
+		groupIndex:         groupIndex,
+		groupIndexedFields: groupIndexedFields,
+		condKey:            condKey,
+	}
 	if pattern.Sensitivity {
 		fieldNode.scanRules = append(fieldNode.scanRules, rulePair)
 		return
@@ -162,10 +265,14 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 			}
 
 			fieldNode.regexRules = append(fieldNode.regexRules, &regexNode{
-				regex:    re,
-				rule:     rule,
-				ruleID:   ruleID,
-				priority: priority,
+				regex:              re,
+				rule:               rule,
+				ruleID:             ruleID,
+				priority:           priority,
+				groupIndex:         groupIndex,
+				groupIndexedFields: groupIndexedFields,
+				condKey:            condKey,
+				groupKey:           groupRefKey(ruleID, groupIndex),
 			})
 		}
 	default:
@@ -185,28 +292,67 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 		priorityCache.ruleCache.scan(func(ruleID string, rule ThreatRule) bool {
 			indexed := false
 			needsDefault := false
+			plans, conditionFreq := planRuleGroupIndexes(primaryFields, rule.matchRuleSets())
 
-			for _, ruleSet := range rule.matchRuleSets() {
-				indexedRuleFields := make(map[string]struct{})
-				for _, fieldName := range primaryFields {
-					ruleField, pattern, ok := selectRuleForPrimaryField(ruleSet.rules, fieldName)
-					if !ok || pattern.Type == MatchExists {
-						continue
-					}
-					tree.addPatternToField(fieldName, ruleID, rule, priority, pattern)
-					indexedRuleFields[ruleField] = struct{}{}
-					indexed = true
-					if ruleSet.logic == GroupLogicAND {
-						break
+			// AND groups index only the most discriminating conditions (lowest
+			// group frequency) and require a hit for every indexed condition;
+			// OR groups index everything and are satisfied by any single hit.
+			for ruleSetIndex, plan := range plans {
+				requiresAll := plan.logic == GroupLogicAND
+				minFreq := 0
+				if requiresAll {
+					for _, choices := range plan.representations {
+						freq := conditionFreq[choices[0].condKey]
+						if minFreq == 0 || freq < minFreq {
+							minFreq = freq
+						}
 					}
 				}
-				if len(indexedRuleFields) == 0 || (ruleSet.logic == GroupLogicOR && len(indexedRuleFields) < len(ruleSet.rules)) {
+				chosen := make([][]plannedChoice, 0, len(plan.representations))
+				for _, choices := range plan.representations {
+					if requiresAll && conditionFreq[choices[0].condKey] > minFreq {
+						continue
+					}
+					chosen = append(chosen, choices)
+				}
+				requiredFields := len(chosen)
+				if !requiresAll {
+					// OR groups are satisfied by any single indexed field hit.
+					requiredFields = 1
+				}
+				for _, choices := range chosen {
+					for _, choice := range choices {
+						tree.addPatternToField(choice.fieldName, ruleID, rule, priority, choice.pattern, ruleSetIndex, requiredFields, choice.condKey)
+					}
+					if choices[0].pattern.Type == MatchRegexp {
+						key := groupRefKey(ruleID, ruleSetIndex)
+						tree.groupRegexCounts[key]++
+					}
+				}
+				if requiredFields > 1 {
+					tree.groupedConditions = true
+				}
+				if len(chosen) > 0 {
+					indexed = true
+				}
+				if len(chosen) == 0 || (!requiresAll && len(chosen) < plan.totalConditions) {
+					// OR groups need the default bucket whenever any condition
+					// stayed unindexed, because that condition alone can satisfy
+					// the group. AND groups only need at least one indexed
+					// condition as a necessary prefilter.
 					needsDefault = true
 				}
 			}
 
 			if needsDefault || !indexed {
-				rulePair := makeRulePriorityPair(ruleID, rule, priority)
+				rulePair := rulePriorityPair{
+					ruleID:   ruleID,
+					rule:     rule,
+					priority: priority,
+					// Default-bucket entries use a dedicated group slot so they
+					// cannot merge with indexed entries of group 0.
+					groupIndex: -1,
+				}
 				tree.defaultRulePairs = append(tree.defaultRulePairs, rulePair)
 				tree.defaultRules[ruleID] = rule
 			}
