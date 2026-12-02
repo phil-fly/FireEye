@@ -7,6 +7,9 @@ import (
 // collectFieldCandidates gathers "free" candidates for one field: exact value
 // hits and scan rules. Regex conditions are intentionally NOT evaluated here;
 // the matcher evaluates them lazily once a group's value conditions have hit.
+// Entries are deduplicated per (rule, group, condition) so multiple indexed
+// conditions of one group that resolve to the same event field (compound
+// field keys such as "Path|URI" and "Path|RawQuery") stay distinct.
 func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string, tree *ruleTree) []rulePriorityPair {
 	if fieldNode == nil {
 		return nil
@@ -15,11 +18,12 @@ func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string
 	type entryKey struct {
 		ruleID     string
 		groupIndex int
+		condKey    string
 	}
 	seen := make(map[entryKey]struct{})
 	candidates := make([]rulePriorityPair, 0, 8)
 	add := func(pair rulePriorityPair) {
-		key := entryKey{ruleID: pair.ruleID, groupIndex: pair.groupIndex}
+		key := entryKey{ruleID: pair.ruleID, groupIndex: pair.groupIndex, condKey: pair.condKey}
 		if _, exists := seen[key]; exists {
 			return
 		}
@@ -41,17 +45,19 @@ func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string
 }
 
 // groupProgress tracks how many indexed conditions of one rule group have
-// produced entries for the current event.
+// produced entries for the current event. counted remembers which condition
+// keys already produced a regex hit so a compound condition with multiple
+// field representations is only counted once.
 type groupProgress struct {
 	seen     int
 	required int
+	counted  map[string]struct{}
 }
 
 // ruleProgress tracks candidate progress for one rule.
 type ruleProgress struct {
 	rule     ThreatRule
 	priority Priority
-	groups   int
 	state    map[int]*groupProgress
 }
 
@@ -63,14 +69,9 @@ func aggregateFreeCandidates(entries []rulePriorityPair) map[string]*ruleProgres
 	for _, pair := range entries {
 		progress, exists := byID[pair.ruleID]
 		if !exists {
-			groups := len(pair.rule.Groups)
-			if groups == 0 {
-				groups = 1
-			}
 			progress = &ruleProgress{
 				rule:     pair.rule,
 				priority: pair.priority,
-				groups:   groups,
 				state:    make(map[int]*groupProgress),
 			}
 			byID[pair.ruleID] = progress
@@ -115,14 +116,9 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 			for _, regexNode := range fieldNode.regexRules {
 				progress, known := aggregates[regexNode.ruleID]
 				if !known {
-					groups := len(regexNode.rule.Groups)
-					if groups == 0 {
-						groups = 1
-					}
 					progress = &ruleProgress{
 						rule:     regexNode.rule,
 						priority: regexNode.priority,
-						groups:   groups,
 						state:    make(map[int]*groupProgress),
 					}
 					aggregates[regexNode.ruleID] = progress
@@ -135,13 +131,19 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 				if gs.seen >= gs.required {
 					continue
 				}
-				regexConditions := tree.groupRegexCounts[groupRefKey(regexNode.ruleID, regexNode.groupIndex)]
+				regexConditions := tree.groupRegexCounts[regexNode.groupKey]
 				if gs.seen < gs.required-regexConditions {
 					continue
 				}
 				matched, err := regexNode.regex.MatchString(fieldValue)
 				if err == nil && matched {
-					gs.seen++
+					if gs.counted == nil {
+						gs.counted = make(map[string]struct{})
+					}
+					if _, duplicate := gs.counted[regexNode.condKey]; !duplicate {
+						gs.counted[regexNode.condKey] = struct{}{}
+						gs.seen++
+					}
 				}
 			}
 		}
@@ -176,6 +178,74 @@ func aggregateGroupCandidates(entries []rulePriorityPair) []rulePriorityPair {
 	return candidatesFromProgress(aggregateFreeCandidates(entries))
 }
 
+// collectDirectCandidates gathers candidates including regex hits, deduplicated
+// per rule and ordered by priority. It serves trees where every group indexed
+// at most one condition: aggregation cannot filter anything there, so direct
+// verification (the legacy behaviour) is cheaper. Default-bucket entries are
+// merged with the same dedupe because a rule reachable through the index does
+// not need a second verification slot.
+func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTree, primaryFields []string) []rulePriorityPair {
+	seen := make(map[string]struct{})
+	var entries []rulePriorityPair
+	appendUnique := func(pair rulePriorityPair) {
+		if _, exists := seen[pair.ruleID]; exists {
+			return
+		}
+		seen[pair.ruleID] = struct{}{}
+		entries = append(entries, pair)
+	}
+
+	for _, fieldName := range primaryFields {
+		fieldNode, exists := tree.fieldNodes[fieldName]
+		if !exists {
+			continue
+		}
+		sourceFields := []string{fieldName}
+		if strings.Contains(fieldName, "|") {
+			sourceFields = strings.Split(fieldName, "|")
+		}
+		for _, sourceField := range sourceFields {
+			sourceField = strings.TrimSpace(sourceField)
+			if sourceField == "" {
+				continue
+			}
+			fieldValue, present := event[sourceField]
+			if !present || fieldValue == "" {
+				continue
+			}
+			if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
+				for _, rulePair := range valueNode.prioritizedRules {
+					appendUnique(rulePair)
+				}
+			}
+			for _, regexNode := range fieldNode.regexRules {
+				if _, done := seen[regexNode.ruleID]; done {
+					continue
+				}
+				matched, err := regexNode.regex.MatchString(fieldValue)
+				if err == nil && matched {
+					appendUnique(rulePriorityPair{
+						ruleID:             regexNode.ruleID,
+						rule:               regexNode.rule,
+						priority:           regexNode.priority,
+						groupIndex:         regexNode.groupIndex,
+						groupIndexedFields: regexNode.groupIndexedFields,
+						condKey:            regexNode.condKey,
+					})
+				}
+			}
+			for _, rulePair := range fieldNode.scanRules {
+				appendUnique(rulePair)
+			}
+		}
+	}
+	for _, pair := range tree.defaultRulePairs {
+		appendUnique(pair)
+	}
+	sortRulePairs(entries)
+	return entries
+}
+
 func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int) {
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
@@ -194,6 +264,25 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 	eventExistingFields := make(map[string]bool)
 	for fieldName := range event {
 		eventExistingFields[fieldName] = true
+	}
+
+	if !tree.groupedConditions {
+		// Every group indexed at most one condition: aggregation cannot
+		// filter anything, so verify the collected candidates directly
+		// (legacy behaviour, cheapest for small rule sets).
+		for _, candidate := range tm.collectDirectCandidates(event, tree, primaryFields) {
+			if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
+				continue
+			}
+
+			matchAttemptCount++
+			if candidate.rule.match(event, sensitivityMode) {
+				tree.updateHitCount(candidate.ruleID)
+				tree.ruleCache.Store(cacheKey, candidate.rule)
+				return candidate.rule, true, matchAttemptCount
+			}
+		}
+		return ThreatRule{}, false, matchAttemptCount
 	}
 
 	entries := tm.collectIndexedEntries(event, tree, primaryFields)
@@ -255,10 +344,16 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 	}
 	tree := state.ruleTree
 
-	entries := tm.collectIndexedEntries(event, tree, state.primaryFields)
-	aggregates := aggregateFreeCandidates(entries)
-	tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates)
-	candidates := candidatesFromProgress(aggregates)
+	var candidates []rulePriorityPair
+	if !tree.groupedConditions {
+		// Simple trees verify collected candidates directly (see matchTree).
+		candidates = tm.collectDirectCandidates(event, tree, state.primaryFields)
+	} else {
+		entries := tm.collectIndexedEntries(event, tree, state.primaryFields)
+		aggregates := aggregateFreeCandidates(entries)
+		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates)
+		candidates = candidatesFromProgress(aggregates)
+	}
 
 	existingFields := make(map[string]bool, len(event))
 	for fieldName := range event {

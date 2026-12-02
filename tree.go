@@ -22,6 +22,10 @@ type ruleTree struct {
 	// (ruleID, groupIndex) pair carries. It lets the matcher skip regex
 	// evaluation for groups whose value conditions have not all hit yet.
 	groupRegexCounts map[string]int
+	// groupedConditions reports whether any group indexed more than one
+	// condition. Trees where every group indexed at most one condition can
+	// use the direct per-field verification fast path.
+	groupedConditions bool
 	ruleCount        int
 	hitCounter       *sync.Map
 	ruleCache        *matchResultCache
@@ -50,11 +54,14 @@ type regexNode struct {
 	priority           Priority
 	groupIndex         int
 	groupIndexedFields int
+	condKey            string
+	groupKey           string
 }
 
 // rulePriorityPair keeps a rule with its priority. groupIndex identifies the
-// matched-rule group that produced this indexed entry, and groupIndexedFields
-// records how many primary fields of that group were indexed. Entries with
+// matched-rule group that produced this indexed entry, groupIndexedFields
+// records how many primary fields of that group were indexed, and condKey
+// identifies the specific condition within the group. Entries with
 // groupIndexedFields == 0 always stay candidates (legacy default-bucket
 // behaviour).
 type rulePriorityPair struct {
@@ -63,6 +70,7 @@ type rulePriorityPair struct {
 	priority           Priority
 	groupIndex         int
 	groupIndexedFields int
+	condKey            string
 }
 
 func newRuleTree() *ruleTree {
@@ -119,6 +127,26 @@ func rawValueCondition(pattern Rule) bool {
 	return !pattern.Negate && !pattern.ValueExtraction && len(pattern.Extraction) == 0
 }
 
+// ruleFieldCoversPrimaryField reports whether a rule condition keyed by
+// ruleField (possibly compound, for example "Path|URI") can match on the given
+// primary field.
+func ruleFieldCoversPrimaryField(ruleField, fieldName string) bool {
+	if ruleField == fieldName {
+		return true
+	}
+	for _, subField := range strings.Split(ruleField, "|") {
+		if strings.TrimSpace(subField) == fieldName {
+			return true
+		}
+	}
+	for _, subField := range strings.Split(fieldName, "|") {
+		if strings.TrimSpace(subField) == ruleField {
+			return true
+		}
+	}
+	return false
+}
+
 // plannedChoice is one primary-field representation of a rule condition.
 type plannedChoice struct {
 	fieldName string
@@ -150,22 +178,26 @@ func planRuleGroupIndexes(primaryFields []string, ruleSets []ruleSet) ([]planned
 		}
 		conditionKeys := make(map[string]string)
 		for _, fieldName := range primaryFields {
-			ruleField, pattern, ok := selectRuleForPrimaryField(ruleSet.rules, fieldName)
-			if !ok || pattern.Type == MatchExists || !rawValueCondition(pattern) {
-				continue
+			for ruleField, pattern := range ruleSet.rules {
+				if !ruleFieldCoversPrimaryField(ruleField, fieldName) {
+					continue
+				}
+				if pattern.Type == MatchExists || !rawValueCondition(pattern) {
+					continue
+				}
+				condKey, known := conditionKeys[ruleField]
+				if !known {
+					condKey = indexConditionKey(ruleField, pattern.Values)
+					conditionKeys[ruleField] = condKey
+					conditionFreq[condKey]++
+					plan.conditionCount++
+				}
+				plan.representations[ruleField] = append(plan.representations[ruleField], plannedChoice{
+					fieldName: fieldName,
+					pattern:   pattern,
+					condKey:   condKey,
+				})
 			}
-			condKey, known := conditionKeys[ruleField]
-			if !known {
-				condKey = indexConditionKey(ruleField, pattern.Values)
-				conditionKeys[ruleField] = condKey
-				conditionFreq[condKey]++
-				plan.conditionCount++
-			}
-			plan.representations[ruleField] = append(plan.representations[ruleField], plannedChoice{
-				fieldName: fieldName,
-				pattern:   pattern,
-				condKey:   condKey,
-			})
 		}
 		plans[ruleSetIndex] = plan
 	}
@@ -216,7 +248,7 @@ func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {
 	return fieldNode
 }
 
-func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule, groupIndex, groupIndexedFields int) {
+func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule, groupIndex, groupIndexedFields int, condKey string) {
 	fieldNode := tree.ensureFieldNode(fieldName)
 	rulePair := rulePriorityPair{
 		ruleID:             ruleID,
@@ -224,6 +256,7 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 		priority:           priority,
 		groupIndex:         groupIndex,
 		groupIndexedFields: groupIndexedFields,
+		condKey:            condKey,
 	}
 	if pattern.Sensitivity {
 		fieldNode.scanRules = append(fieldNode.scanRules, rulePair)
@@ -266,6 +299,8 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 				priority:           priority,
 				groupIndex:         groupIndex,
 				groupIndexedFields: groupIndexedFields,
+				condKey:            condKey,
+				groupKey:           groupRefKey(ruleID, groupIndex),
 			})
 		}
 	default:
@@ -315,12 +350,15 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 				}
 				for _, choices := range chosen {
 					for _, choice := range choices {
-						tree.addPatternToField(choice.fieldName, ruleID, rule, priority, choice.pattern, ruleSetIndex, requiredFields)
+						tree.addPatternToField(choice.fieldName, ruleID, rule, priority, choice.pattern, ruleSetIndex, requiredFields, choice.condKey)
 					}
 					if choices[0].pattern.Type == MatchRegexp {
 						key := groupRefKey(ruleID, ruleSetIndex)
 						tree.groupRegexCounts[key]++
 					}
+				}
+				if requiredFields > 1 {
+					tree.groupedConditions = true
 				}
 				if len(chosen) > 0 {
 					indexed = true
