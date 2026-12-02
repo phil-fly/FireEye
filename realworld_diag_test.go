@@ -123,12 +123,10 @@ func TestRealworldCandidateCount(t *testing.T) {
 				if !present || v == "" {
 					continue
 				}
-				total += len(engine.collectFieldCandidates(fieldNode, v, tree))
+				total += len(engine.collectFieldCandidates(fieldNode, v))
 			}
 		}
-		attempts := 0
 		engine.DetectDetailed(event)
-		_ = attempts
 		t.Logf("event %s: indexed candidates=%d + default bucket=%d", name, total, len(tree.defaultRulePairs))
 	}
 }

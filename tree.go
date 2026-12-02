@@ -26,9 +26,9 @@ type ruleTree struct {
 	// condition. Trees where every group indexed at most one condition can
 	// use the direct per-field verification fast path.
 	groupedConditions bool
-	ruleCount        int
-	hitCounter       *sync.Map
-	ruleCache        *matchResultCache
+	ruleCount         int
+	hitCounter        *sync.Map
+	ruleCache         *matchResultCache
 }
 
 // groupRefKey builds the groupRegexCounts map key for one rule group.
@@ -158,7 +158,6 @@ type plannedChoice struct {
 type plannedGroupIndex struct {
 	logic           GroupLogic
 	representations map[string][]plannedChoice
-	conditionCount  int
 	totalConditions int
 }
 
@@ -190,7 +189,6 @@ func planRuleGroupIndexes(primaryFields []string, ruleSets []ruleSet) ([]planned
 					condKey = indexConditionKey(ruleField, pattern.Values)
 					conditionKeys[ruleField] = condKey
 					conditionFreq[condKey]++
-					plan.conditionCount++
 				}
 				plan.representations[ruleField] = append(plan.representations[ruleField], plannedChoice{
 					fieldName: fieldName,
@@ -211,32 +209,6 @@ func sortRulePairs(rules []rulePriorityPair) {
 		}
 		return rules[i].ruleID < rules[j].ruleID
 	})
-}
-
-func selectRuleForPrimaryField(rules map[string]Rule, fieldName string) (string, Rule, bool) {
-	if pattern, ok := rules[fieldName]; ok {
-		return fieldName, pattern, true
-	}
-
-	for _, subField := range strings.Split(fieldName, "|") {
-		subField = strings.TrimSpace(subField)
-		if subField == "" {
-			continue
-		}
-		if pattern, ok := rules[subField]; ok {
-			return subField, pattern, true
-		}
-	}
-
-	for ruleField, pattern := range rules {
-		for _, subField := range strings.Split(ruleField, "|") {
-			if strings.TrimSpace(subField) == fieldName {
-				return ruleField, pattern, true
-			}
-		}
-	}
-
-	return "", Rule{}, false
 }
 
 func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {

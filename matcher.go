@@ -10,7 +10,7 @@ import (
 // Entries are deduplicated per (rule, group, condition) so multiple indexed
 // conditions of one group that resolve to the same event field (compound
 // field keys such as "Path|URI" and "Path|RawQuery") stay distinct.
-func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string, tree *ruleTree) []rulePriorityPair {
+func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string) []rulePriorityPair {
 	if fieldNode == nil {
 		return nil
 	}
@@ -330,7 +330,7 @@ func (tm *Engine) collectIndexedEntries(event map[string]string, tree *ruleTree,
 				continue
 			}
 
-			entries = append(entries, tm.collectFieldCandidates(fieldNode, fieldValue, tree)...)
+			entries = append(entries, tm.collectFieldCandidates(fieldNode, fieldValue)...)
 		}
 	}
 	entries = append(entries, tree.defaultRulePairs...)
