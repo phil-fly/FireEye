@@ -35,7 +35,7 @@ func TestRealworldIndexDiagnostics(t *testing.T) {
 	}
 	inDefault := 0
 	for _, pair := range tree.defaultRulePairs {
-		if checkRequiredFieldsForTest(pair.rule, existing) {
+		if checkRequiredFieldsForTest(*pair.rule, existing) {
 			inDefault++
 		}
 	}
@@ -123,7 +123,7 @@ func TestRealworldCandidateCount(t *testing.T) {
 				if !present || v == "" {
 					continue
 				}
-				total += len(engine.collectFieldCandidates(fieldNode, v))
+				total += len(engine.collectFieldCandidates(fieldNode, v, false))
 			}
 		}
 		engine.DetectDetailed(event)

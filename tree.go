@@ -22,6 +22,7 @@ type ruleTree struct {
 	// (ruleID, groupIndex) pair carries. It lets the matcher skip regex
 	// evaluation for groups whose value conditions have not all hit yet.
 	groupRegexCounts map[string]int
+	groupIsAND       map[string]bool
 	// groupedConditions reports whether any group indexed more than one
 	// condition. Trees where every group indexed at most one condition can
 	// use the direct per-field verification fast path.
@@ -39,7 +40,15 @@ func groupRefKey(ruleID string, groupIndex int) string {
 type fieldNode struct {
 	valueNodes map[string]*valueNode
 	regexRules []*regexNode
-	scanRules  []rulePriorityPair
+	scanRules  []scanRuleEntry
+}
+
+// scanRuleEntry keeps the original condition pattern so non-exact conditions
+// (contains/prefix/suffix/sensitivity) can be verified before being counted as
+// candidates. Unmatched scan conditions must not advance group progress.
+type scanRuleEntry struct {
+	pair    rulePriorityPair
+	pattern Rule
 }
 
 type valueNode struct {
@@ -49,13 +58,16 @@ type valueNode struct {
 
 type regexNode struct {
 	regex              *regexp2.Regexp
-	rule               ThreatRule
+	rule               *ThreatRule
 	ruleID             string
 	priority           Priority
 	groupIndex         int
 	groupIndexedFields int
 	condKey            string
 	groupKey           string
+	guaranteed         bool
+	groupIsAND         bool
+	regexCount         int
 }
 
 // rulePriorityPair keeps a rule with its priority. groupIndex identifies the
@@ -66,11 +78,15 @@ type regexNode struct {
 // behaviour).
 type rulePriorityPair struct {
 	ruleID             string
-	rule               ThreatRule
+	rule               *ThreatRule
 	priority           Priority
 	groupIndex         int
 	groupIndexedFields int
 	condKey            string
+	// guaranteed reports that satisfying all indexed conditions of this entry's
+	// group is sufficient to satisfy the group without a full rule re-check
+	// (OR groups, or AND groups whose every condition is indexed).
+	guaranteed bool
 }
 
 func newRuleTree() *ruleTree {
@@ -79,6 +95,7 @@ func newRuleTree() *ruleTree {
 		defaultRules:     make(map[string]ThreatRule),
 		defaultRulePairs: make([]rulePriorityPair, 0),
 		groupRegexCounts: make(map[string]int),
+		groupIsAND:       make(map[string]bool),
 		hitCounter:       &sync.Map{},
 		ruleCache:        newMatchResultCache(defaultMatchResultCacheSize),
 	}
@@ -88,7 +105,7 @@ func newFieldNode() *fieldNode {
 	return &fieldNode{
 		valueNodes: make(map[string]*valueNode),
 		regexRules: make([]*regexNode, 0),
-		scanRules:  make([]rulePriorityPair, 0),
+		scanRules:  make([]scanRuleEntry, 0),
 	}
 }
 
@@ -99,7 +116,7 @@ func newValueNode() *valueNode {
 	}
 }
 
-func makeRulePriorityPair(ruleID string, rule ThreatRule, priority Priority) rulePriorityPair {
+func makeRulePriorityPair(ruleID string, rule *ThreatRule, priority Priority) rulePriorityPair {
 	return rulePriorityPair{
 		ruleID:   ruleID,
 		rule:     rule,
@@ -220,7 +237,7 @@ func (tree *ruleTree) ensureFieldNode(fieldName string) *fieldNode {
 	return fieldNode
 }
 
-func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRule, priority Priority, pattern Rule, groupIndex, groupIndexedFields int, condKey string) {
+func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule *ThreatRule, priority Priority, pattern Rule, groupIndex, groupIndexedFields int, condKey string, guaranteed bool) {
 	fieldNode := tree.ensureFieldNode(fieldName)
 	rulePair := rulePriorityPair{
 		ruleID:             ruleID,
@@ -229,9 +246,10 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 		groupIndex:         groupIndex,
 		groupIndexedFields: groupIndexedFields,
 		condKey:            condKey,
+		guaranteed:         guaranteed,
 	}
 	if pattern.Sensitivity {
-		fieldNode.scanRules = append(fieldNode.scanRules, rulePair)
+		fieldNode.scanRules = append(fieldNode.scanRules, scanRuleEntry{pair: rulePair, pattern: pattern})
 		return
 	}
 
@@ -249,7 +267,7 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 				fieldNode.valueNodes[patternStr] = valueNode
 			}
 
-			valueNode.rules[ruleID] = rule
+			valueNode.rules[ruleID] = *rule
 			valueNode.prioritizedRules = append(valueNode.prioritizedRules, rulePair)
 		}
 	case MatchRegexp:
@@ -273,10 +291,11 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule ThreatRul
 				groupIndexedFields: groupIndexedFields,
 				condKey:            condKey,
 				groupKey:           groupRefKey(ruleID, groupIndex),
+				guaranteed:         guaranteed,
 			})
 		}
 	default:
-		fieldNode.scanRules = append(fieldNode.scanRules, rulePair)
+		fieldNode.scanRules = append(fieldNode.scanRules, scanRuleEntry{pair: rulePair, pattern: pattern})
 	}
 }
 
@@ -290,6 +309,7 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 
 		priority := priorityCache.priority
 		priorityCache.ruleCache.scan(func(ruleID string, rule ThreatRule) bool {
+			rulePtr := &rule
 			indexed := false
 			needsDefault := false
 			plans, conditionFreq := planRuleGroupIndexes(primaryFields, rule.matchRuleSets())
@@ -320,13 +340,18 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 					// OR groups are satisfied by any single indexed field hit.
 					requiredFields = 1
 				}
+				// A satisfied indexed group proves the rule matches when the group
+				// is OR (any hit satisfies it) or when it is AND and every
+				// condition of the group is indexed.
+				guaranteed := !requiresAll || len(chosen) == plan.totalConditions
 				for _, choices := range chosen {
 					for _, choice := range choices {
-						tree.addPatternToField(choice.fieldName, ruleID, rule, priority, choice.pattern, ruleSetIndex, requiredFields, choice.condKey)
+						tree.addPatternToField(choice.fieldName, ruleID, rulePtr, priority, choice.pattern, ruleSetIndex, requiredFields, choice.condKey, guaranteed)
 					}
 					if choices[0].pattern.Type == MatchRegexp {
 						key := groupRefKey(ruleID, ruleSetIndex)
 						tree.groupRegexCounts[key]++
+						tree.groupIsAND[key] = requiresAll
 					}
 				}
 				if requiredFields > 1 {
@@ -347,7 +372,7 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 			if needsDefault || !indexed {
 				rulePair := rulePriorityPair{
 					ruleID:   ruleID,
-					rule:     rule,
+					rule:     rulePtr,
 					priority: priority,
 					// Default-bucket entries use a dedicated group slot so they
 					// cannot merge with indexed entries of group 0.
@@ -360,6 +385,13 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 
 			return true
 		})
+	}
+
+	for _, fieldNode := range tree.fieldNodes {
+		for _, regexNode := range fieldNode.regexRules {
+			regexNode.regexCount = tree.groupRegexCounts[regexNode.groupKey]
+			regexNode.groupIsAND = tree.groupIsAND[regexNode.groupKey]
+		}
 	}
 
 	tree.sortAllRules()
@@ -376,7 +408,12 @@ func (tree *ruleTree) sortAllRules() {
 			sortRulePairs(valueNode.prioritizedRules)
 		}
 
-		sortRulePairs(fieldNode.scanRules)
+		sort.Slice(fieldNode.scanRules, func(i, j int) bool {
+			if fieldNode.scanRules[i].pair.priority != fieldNode.scanRules[j].pair.priority {
+				return fieldNode.scanRules[i].pair.priority > fieldNode.scanRules[j].pair.priority
+			}
+			return fieldNode.scanRules[i].pair.ruleID < fieldNode.scanRules[j].pair.ruleID
+		})
 
 		sort.Slice(fieldNode.regexRules, func(i, j int) bool {
 			if fieldNode.regexRules[i].priority != fieldNode.regexRules[j].priority {
