@@ -1,0 +1,5202 @@
+[
+ {
+  "rule_id": "ci-rule-0000",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0001",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0002",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0003",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0004",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0005",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0006",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0007",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0008",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0009",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0010",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0011",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0012",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0013",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0014",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0015",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0016",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0017",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0018",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0019",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0020",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0021",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0022",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0023",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0024",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0025",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0026",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0027",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0028",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0029",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0030",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0031",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0032",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0033",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0034",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0035",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0036",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0037",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0038",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0039",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0040",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0041",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0042",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0043",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0044",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0045",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0046",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0047",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0048",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0049",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0050",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0051",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0052",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0053",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0054",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0055",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0056",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0057",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0058",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0059",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0060",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0061",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0062",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0063",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0064",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0065",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0066",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0067",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0068",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0069",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0070",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0071",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0072",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0073",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0074",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0075",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0076",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0077",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0078",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0079",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0080",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0081",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0082",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0083",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0084",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0085",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0086",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0087",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0088",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0089",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0090",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0091",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0092",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0093",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0094",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0095",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0096",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0097",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0098",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0099",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0100",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0101",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0102",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0103",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0104",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0105",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0106",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0107",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0108",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0109",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0110",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0111",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0112",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0113",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0114",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0115",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0116",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0117",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0118",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0119",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0120",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0121",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0122",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0123",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0124",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0125",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0126",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0127",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0128",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0129",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0130",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0131",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0132",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0133",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0134",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0135",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0136",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0137",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0138",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0139",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0140",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0141",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0142",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0143",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0144",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0145",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0146",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0147",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0148",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0149",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0150",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0151",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0152",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0153",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0154",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0155",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0156",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0157",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0158",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0159",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0160",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0161",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0162",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0163",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0164",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0165",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0166",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0167",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0168",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0169",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0170",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0171",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0172",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0173",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0174",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0175",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0176",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0177",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0178",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0179",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0180",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0181",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0182",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0183",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0184",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0185",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0186",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0187",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0188",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0189",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0190",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0191",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0192",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0193",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0194",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0195",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0196",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0197",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0198",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0199",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0200",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0201",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0202",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0203",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0204",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0205",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0206",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0207",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0208",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0209",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0210",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path|URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)wp-admin|admin-post|phpmyadmin"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0211",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "Method": {
+      "type": "string",
+      "data": [
+       "GET"
+      ],
+      "negate": false
+     },
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?i)union[^&]*select|select[^&]*from"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0212",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "^[a-z0-9_-]{3,24}=[0-9]+$"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0213",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RequestBody": {
+      "type": "regexp",
+      "data": [
+       "^(a+)+X|((b|c)+)Y"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0214",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "^/api/"
+      ],
+      "negate": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0215",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "Path": {
+      "type": "contains",
+      "data": [
+       "/admin",
+       "/setup"
+      ],
+      "negate": false
+     },
+     "Method": {
+      "type": "startswith",
+      "data": [
+       "PO"
+      ],
+      "negate": false
+     },
+     "URI": {
+      "type": "string",
+      "data": [
+       "http://h/.env"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0216",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "URI": {
+      "type": "regexp",
+      "data": [
+       "(?i)http://[a-z0-9.]+/wp-content"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0217",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "(?=.*[?&]token=[0-9a-f]{8,}).*"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0218",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "AND",
+    "rules": {
+     "RequestBody": {
+      "type": "contains",
+      "data": [
+       "password"
+      ],
+      "negate": false
+     },
+     "Path": {
+      "type": "regexp",
+      "data": [
+       "/login|/signin|/auth"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "rule_id": "ci-rule-0219",
+  "and": false,
+  "enabled": true,
+  "priority": 5,
+  "event_type": "ci-corpus",
+  "groups": [
+   {
+    "logic": "OR",
+    "rules": {
+     "RawQuery": {
+      "type": "regexp",
+      "data": [
+       "[?&](cmd|exec|eval)=[^&]*(&|$)"
+      ],
+      "negate": false
+     }
+    }
+   }
+  ]
+ }
+]

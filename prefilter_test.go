@@ -120,6 +120,16 @@ func equivalenceEvents() map[string]map[string]string {
 			"URI":     "http://h/" + strings.Repeat("abcdefgh", 40),
 			"RawQuery": "q=" + strings.Repeat("a", 300),
 		},
+		"folded-length-grow": { // P0-1: ToLower grows UTF-8 bytes 2->3 (U+023A -> U+2C65)
+			"Method": "GET", "Path": "/",
+			"URI":     "http://h/x",
+			"RawQuery": "q=ȺxȺ",
+		},
+		"folded-length-shrink": { // P0-1: ToLower shrinks UTF-8 bytes 2->1 (U+0130 -> 'i')
+			"Method": "GET", "Path": "/",
+			"URI":     "http://h/x",
+			"RawQuery": "q=İxİ",
+		},
 	}
 }
 
@@ -160,6 +170,9 @@ func engineForEquivalence(tb testing.TB) *Engine {
 		{ID: "r-negate", Groups: []RuleGroup{{Logic: GroupLogicOR, Rules: map[string]Rule{
 			"Path": {Type: MatchRegexp, Values: []any{`^/wp-`}, Negate: true},
 		}}}},
+		{ID: "r-fold-len", Groups: []RuleGroup{{Logic: GroupLogicOR, Rules: map[string]Rule{
+			"RawQuery": {Type: MatchRegexp, Values: []any{`(?i)ȺxȺ|(?i)İxİ`}},
+		}}}},
 	}
 	engine := NewEngine()
 	engine.SetPrimaryFields([]string{"Method", "Path", "URI", "RawQuery"})
@@ -176,19 +189,25 @@ func engineForEquivalence(tb testing.TB) *Engine {
 // enabled, every detection decision must be identical to the original path
 // for the whole adversarial event corpus. Covers matchTree (first match)
 // and matchAll (all matches) results.
+//
+// Cache isolation (review 三.2): two FRESH engines built from the identical
+// rules are used, one with AC off and one with AC on. A single toggled
+// engine would leak matchTree's positive-result cache from the off run into
+// the on run, so hit-path detections would bypass AC entirely.
 func TestPrefilterEquivalence(t *testing.T) {
-	engine := engineForEquivalence(t)
 	events := equivalenceEvents()
+	engineOff := engineForEquivalence(t)
+	engineOff.SetPrefilterEnabled(false)
+	engineOn := engineForEquivalence(t)
+	engineOn.SetPrefilterEnabled(true)
 
 	for name, event := range events {
 		t.Run(name, func(t *testing.T) {
-			engine.SetPrefilterEnabled(false)
-			resOff, ruleOff := engine.DetectDetailed(event)
-			allOff, _, _, _ := engine.matchAll(event, false, 0)
+			resOff, ruleOff := engineOff.DetectDetailed(event)
+			allOff, _, _, _ := engineOff.matchAll(event, false, 0)
 
-			engine.SetPrefilterEnabled(true)
-			resOn, ruleOn := engine.DetectDetailed(event)
-			allOn, _, _, _ := engine.matchAll(event, false, 0)
+			resOn, ruleOn := engineOn.DetectDetailed(event)
+			allOn, _, _, _ := engineOn.matchAll(event, false, 0)
 
 			if resOn.Matched != resOff.Matched {
 				t.Fatalf("matchTree mismatch: off=%v(%s) on=%v(%s)",
@@ -212,20 +231,22 @@ func TestPrefilterEquivalence(t *testing.T) {
 // TestPrefilterEquivalenceRealCorpus runs the same gate over the real
 // 2303-rule fixture (skipped when the fixture is absent).
 func TestPrefilterEquivalenceRealCorpus(t *testing.T) {
-	engine := newRealworldEngine(t) // skips when fixture missing
-	tree := engine.stateSnapshot().ruleTree
+	// Two fresh engines (review 三.2): identical rules, isolated caches.
+	engineOff := newRealworldEngine(t) // skips when fixture missing
+	engineOff.SetPrefilterEnabled(false)
+	engineOn := newRealworldEngine(t)
+	engineOn.SetPrefilterEnabled(true)
+	tree := engineOn.stateSnapshot().ruleTree
 	t.Logf("rule tree: rules=%d prefilter_fields=%d", tree.ruleCount, tree.prefilterFields)
 
 	events := equivalenceEvents()
 	for name, event := range events {
 		t.Run(name, func(t *testing.T) {
-			engine.SetPrefilterEnabled(false)
-			resOff, ruleOff := engine.DetectDetailed(event)
-			allOff, _, _, _ := engine.matchAll(event, false, 0)
+			resOff, ruleOff := engineOff.DetectDetailed(event)
+			allOff, _, _, _ := engineOff.matchAll(event, false, 0)
 
-			engine.SetPrefilterEnabled(true)
-			resOn, ruleOn := engine.DetectDetailed(event)
-			allOn, _, _, _ := engine.matchAll(event, false, 0)
+			resOn, ruleOn := engineOn.DetectDetailed(event)
+			allOn, _, _, _ := engineOn.matchAll(event, false, 0)
 
 			if resOn.Matched != resOff.Matched {
 				t.Fatalf("matchTree mismatch: off=%v(%s) on=%v(%s)",
@@ -245,7 +266,7 @@ func TestPrefilterEquivalenceRealCorpus(t *testing.T) {
 		})
 	}
 
-	st := engine.PrefilterStats()
+	st := engineOn.PrefilterStats()
 	if st.TotalRegexChecks == 0 || st.ACExcludedCount == 0 {
 		t.Fatalf("prefilter did not engage: %+v", st)
 	}
@@ -259,43 +280,63 @@ func TestPrefilterEquivalenceRealCorpus(t *testing.T) {
 // event. Verified indirectly through full equivalence (r-and-1 above); this
 // test adds the direct observation via matchAll attempt counts.
 func TestPrefilterANDGroupFailedMarking(t *testing.T) {
-	engine := engineForEquivalence(t)
+	// Cache-isolated engines (review 三.2): one fresh engine per mode.
 	event := map[string]string{
 		"Method":   "GET",
 		"RawQuery": "q=zzz", // no union/select: AND group's regex must fail
 	}
-	engine.SetPrefilterEnabled(false)
-	resOff, _ := engine.DetectDetailed(event)
-	engine.SetPrefilterEnabled(true)
-	resOn, _ := engine.DetectDetailed(event)
+	engineOff := engineForEquivalence(t)
+	engineOff.SetPrefilterEnabled(false)
+	resOff, _ := engineOff.DetectDetailed(event)
+	engineOn := engineForEquivalence(t)
+	engineOn.SetPrefilterEnabled(true)
+	resOn, _ := engineOn.DetectDetailed(event)
 	if resOff.Matched != resOn.Matched {
 		t.Fatalf("AND-group semantics diverged: off=%v on=%v", resOff.Matched, resOn.Matched)
 	}
 }
 
 // TestPrefilterInvalidUTF8FallsBack pins the blocker-2 admission rule:
-// invalid-UTF-8 values bypass AC entirely (all regexes execute).
+// invalid-UTF-8 values bypass AC entirely (all regexes execute), with real
+// assertions on the scan gate and on detection equivalence (review 三.1).
 func TestPrefilterInvalidUTF8FallsBack(t *testing.T) {
 	engine := engineForEquivalence(t)
+	engine.SetPrefilterEnabled(true)
+
+	invalid := string([]byte{'q', 0xff, '=', 'u', 'n', 'i', 'o', 'n'})
+	state := engine.stateSnapshot()
+	fp := state.ruleTree.fieldNodes["RawQuery"].prefilter
+	if fp == nil {
+		t.Fatal("RawQuery fieldNode must have a prefilter for this test")
+	}
+	if scan := engine.scanFieldPrefilter(fp, invalid); scan != nil {
+		t.Fatal("invalid UTF-8 must bypass AC entirely (scan == nil)")
+	}
+	// Sanity: a valid value does scan.
+	if scan := engine.scanFieldPrefilter(fp, "q=union"); scan == nil {
+		t.Fatal("valid UTF-8 value must produce a scan")
+	}
+
+	// Detection equivalence on the invalid event, with cache-isolated
+	// engines: the AC-on engine must fall back to the original path and
+	// produce identical results.
+	engineOff := engineForEquivalence(t)
+	engineOff.SetPrefilterEnabled(false)
 	event := map[string]string{
 		"Method":   "GET",
-		"RawQuery": string([]byte{'q', 0xff, '='}),
+		"RawQuery": invalid,
 	}
-	engine.SetPrefilterEnabled(false)
-	before := engine.PrefilterStats().TotalRegexChecks
-	engine.DetectDetailed(event)
-	engine.SetPrefilterEnabled(true)
-	engine.pfMetrics.totalRegexChecks.Store(0)
-	engine.pfMetrics.acExcludedCount.Store(0)
-	engine.DetectDetailed(event)
-	st := engine.PrefilterStats()
-	// RawQuery is invalid UTF-8: AC must not run there. The engine may still
-	// check other fields, but the invalid value itself produced exclusions
-	// only via original-path failures — assert no AC exclusion happened with
-	// totalRegexChecks counting only non-AC decisions is hard; instead assert
-	// the invariant differently: stats equal on/off.
-	_ = before
-	_ = st
+	resOff, ruleOff := engineOff.DetectDetailed(event)
+	allOff, _, _, _ := engineOff.matchAll(event, false, 0)
+	resOn, ruleOn := engine.DetectDetailed(event)
+	allOn, _, _, _ := engine.matchAll(event, false, 0)
+	if resOff.Matched != resOn.Matched || (resOn.Matched && ruleOff.ID != ruleOn.ID) {
+		t.Fatalf("invalid-UTF-8 equivalence broken: off=%v(%s) on=%v(%s)",
+			resOff.Matched, ruleOff.ID, resOn.Matched, ruleOn.ID)
+	}
+	if len(allOff) != len(allOn) {
+		t.Fatalf("invalid-UTF-8 matchAll mismatch: off=%d on=%d", len(allOff), len(allOn))
+	}
 }
 
 // TestPrefilterConcurrency runs detection with the prefilter enabled under
@@ -368,68 +409,77 @@ func BenchmarkRealworldDetectNoPrefilter(b *testing.B) {
 // TestPrefilterLatencyReport collects the paired on/off latency samples and
 // the AC counters for the phase-2 report. Runs only when
 // FIREEYE_PREFILTER_REPORT=1 so CI stays fast.
+//
+// Cache isolation (review 三.3): two FRESH engines (off/on) with identical
+// rules are measured, and every sample resets the positive-result cache so
+// each measurement is a full cold evaluation — never a cached hit. A
+// separate cache-hit section reports the warm path explicitly.
 func TestPrefilterLatencyReport(t *testing.T) {
 	if os.Getenv("FIREEYE_PREFILTER_REPORT") == "" {
 		t.Skip("set FIREEYE_PREFILTER_REPORT=1 to run the paired latency report")
 	}
-	engine := newRealworldEngine(t)
+	engineOff := newRealworldEngine(t)
+	engineOff.SetPrefilterEnabled(false)
+	engineOn := newRealworldEngine(t)
+	engineOn.SetPrefilterEnabled(true)
+
 	events := equivalenceEvents()
 	names := make([]string, 0, len(events))
 	for name := range events {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+
 	const rounds = 300
 	type samples map[string][]time.Duration
-	on := samples{}
-	off := samples{}
+	coldOn := samples{}
+	coldOff := samples{}
+	hitOn := samples{}
+	hitOff := samples{}
 	for _, name := range names {
 		event := events[name]
-		for mode := 0; mode < 2; mode++ {
-			enabled := mode == 0
-			engine.SetPrefilterEnabled(enabled)
-			dst := map[string][]time.Duration(nil)
-			if enabled {
-				dst = on
-			} else {
-				dst = off
-			}
-			// warmup
-			for i := 0; i < 30; i++ {
-				engine.Detect(event)
-			}
-			for i := 0; i < rounds; i++ {
-				start := time.Now()
-				engine.Detect(event)
-				dst[name] = append(dst[name], time.Since(start))
-			}
+		for i := 0; i < rounds; i++ {
+			engineOff.ResetMatchCache()
+			start := time.Now()
+			engineOff.Detect(event)
+			coldOff[name] = append(coldOff[name], time.Since(start))
+
+			engineOn.ResetMatchCache()
+			start = time.Now()
+			engineOn.Detect(event)
+			coldOn[name] = append(coldOn[name], time.Since(start))
+
+			start = time.Now()
+			engineOff.Detect(event)
+			hitOff[name] = append(hitOff[name], time.Since(start))
+
+			start = time.Now()
+			engineOn.Detect(event)
+			hitOn[name] = append(hitOn[name], time.Since(start))
 		}
 	}
-	engine.SetPrefilterEnabled(true)
-	// one clean pass to collect counters (cache flushed by distinct events)
-	engine.pfMetrics.totalRegexChecks.Store(0)
-	engine.pfMetrics.acExcludedCount.Store(0)
-	engine.pfMetrics.uniqueCandidateCount.Store(0)
-	engine.pfMetrics.acOutputCount.Store(0)
-	engine.pfMetrics.uniqueLiteralHitCount.Store(0)
-	for _, name := range names {
-		engine.Detect(events[name])
-	}
-	st := engine.PrefilterStats()
+	st := engineOn.PrefilterStats()
 	percentile := func(s []time.Duration, p float64) time.Duration {
 		cp := append([]time.Duration(nil), s...)
 		sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
 		idx := int(float64(len(cp)-1) * p)
 		return cp[idx]
 	}
-	t.Logf("%-18s %10s %10s %10s %10s", "event", "off_p50(us)", "on_p50(us)", "off_p95(us)", "on_p95(us)")
+	t.Logf("%-18s %12s %12s %12s %12s", "event", "cold_off_p50", "cold_on_p50", "cold_off_p95", "cold_on_p95")
 	for _, name := range names {
-		t.Logf("%-18s %10.1f %10.1f %10.1f %10.1f",
+		t.Logf("%-18s %10.1fus %10.1fus %10.1fus %10.1fus",
 			name,
-			float64(percentile(off[name], 0.5).Microseconds()),
-			float64(percentile(on[name], 0.5).Microseconds()),
-			float64(percentile(off[name], 0.95).Microseconds()),
-			float64(percentile(on[name], 0.95).Microseconds()))
+			float64(percentile(coldOff[name], 0.5).Microseconds()),
+			float64(percentile(coldOn[name], 0.5).Microseconds()),
+			float64(percentile(coldOff[name], 0.95).Microseconds()),
+			float64(percentile(coldOn[name], 0.95).Microseconds()))
+	}
+	t.Logf("%-18s %12s %12s (cache-hit path)", "event", "hit_off_p50", "hit_on_p50")
+	for _, name := range names {
+		t.Logf("%-18s %10.1fus %10.1fus",
+			name,
+			float64(percentile(hitOff[name], 0.5).Microseconds()),
+			float64(percentile(hitOn[name], 0.5).Microseconds()))
 	}
 	t.Logf("prefilter stats: %+v", st)
 	if st.TotalRegexChecks > 0 {
