@@ -153,14 +153,12 @@ func Simplify(e *BoolExpr) *BoolExpr {
 			return True()
 		}
 		if e.Op == OpAnd {
-			// dedupe identical literals (folded flag is part of identity)
-			seen := map[string]bool{}
+			// dedupe identical literals; the folded flag is part of the
+			// structured identity (review P0-2)
+			seen := map[literalKey]bool{}
 			uniq := kids[:0]
 			for _, k := range kids {
-				key := string(k.Lit)
-				if k.Folded {
-					key = "\x00fold:" + key
-				}
+				key := keyOfExpr(k)
 				if k.Op == OpLiteral && seen[key] {
 					continue
 				}
@@ -258,9 +256,24 @@ type Leaf struct {
 	Folded bool   // evaluate against rune-wise lowered input
 }
 
+// literalKey is the structured identity of a literal leaf. The Folded flag
+// is part of the identity; identity is NEVER derived by string concatenation
+// (a raw literal could itself contain any prefix or separator byte, so
+// prefix-encoded keys can collide across case modes — review P0-2).
+type literalKey struct {
+	Text   string
+	Folded bool
+}
+
+func keyOfLeaf(l Leaf) literalKey { return literalKey{Text: l.Text, Folded: l.Folded} }
+
+func keyOfExpr(e *BoolExpr) literalKey {
+	return literalKey{Text: string(e.Lit), Folded: e.Folded}
+}
+
 // Leaves collects the literal leaves of the expression (deduplicated).
 func Leaves(e *BoolExpr) []Leaf {
-	seen := map[string]bool{}
+	seen := map[literalKey]bool{}
 	var out []Leaf
 	var walk func(*BoolExpr)
 	walk = func(x *BoolExpr) {
@@ -269,10 +282,7 @@ func Leaves(e *BoolExpr) []Leaf {
 		}
 		switch x.Op {
 		case OpLiteral:
-			key := string(x.Lit)
-			if x.Folded {
-				key = "\x00fold:" + key
-			}
+			key := keyOfExpr(x)
 			if !seen[key] {
 				seen[key] = true
 				out = append(out, Leaf{Text: string(x.Lit), Folded: x.Folded})

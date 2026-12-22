@@ -29,6 +29,10 @@ const (
 	maxASTDepth     = 16
 	maxLiteralRunes = 128
 	maxSetChars     = 16
+	// maxSyntaxNodes bounds the syntax-tree walk itself (review P1-4):
+	// resource limits must hold while traversing, not only after the AST is
+	// built. Pathological trees fall back instead of exhausting memory.
+	maxSyntaxNodes = 8192
 )
 
 // ExtractOption tunes the extractor.
@@ -42,6 +46,7 @@ func WithNodeKindCounter(counter func(kind int32)) ExtractOption {
 
 type extractor struct {
 	onNodeKind func(kind int32)
+	nodes      int // syntax nodes visited so far (bounded by maxSyntaxNodes)
 }
 
 // Result is the extraction outcome for one regex pattern.
@@ -147,6 +152,10 @@ func (x *extractor) walkNode(n *regexsyntax.RegexNode, depth int, exec bool) (*B
 	if x.onNodeKind != nil {
 		x.onNodeKind(n.Kind())
 	}
+	x.nodes++
+	if x.nodes > maxSyntaxNodes {
+		return nil, FallbackASTTooLarge, nil
+	}
 	if depth > maxASTDepth*8 { // syntax tree can legitimately be deeper than the AST
 		return nil, FallbackASTTooLarge, nil
 	}
@@ -175,7 +184,11 @@ func (x *extractor) walkNode(n *regexsyntax.RegexNode, depth int, exec bool) (*B
 		return x.literalOf([]rune(n.Str()))
 
 	case regexsyntax.KOnerep:
-		if n.Min() > 0 && validLiteralRune(n.Rune()) {
+		if n.Min() > 0 && validLiteralRune(n.Rune()) && n.Min() <= maxLiteralRunes {
+			// The Min <= maxLiteralRunes guard MUST run before repRune
+			// allocates (review P1-4): `a{100000000}` would otherwise
+			// allocate hundreds of millions of runes during rule loading.
+			// Larger minimums relax to TRUE — always sound.
 			if ignoreCase {
 				return x.foldLiteralOf(repRune(n.Rune(), n.Min()))
 			}
@@ -184,7 +197,7 @@ func (x *extractor) walkNode(n *regexsyntax.RegexNode, depth int, exec bool) (*B
 		return True(), FallbackNone, nil
 
 	case regexsyntax.KOneloop, regexsyntax.KOnelazy:
-		if n.Min() > 0 && validLiteralRune(n.Rune()) {
+		if n.Min() > 0 && validLiteralRune(n.Rune()) && n.Min() <= maxLiteralRunes {
 			if ignoreCase {
 				return x.foldLiteralOf(repRune(n.Rune(), n.Min()))
 			}

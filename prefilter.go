@@ -59,7 +59,7 @@ func condTrue() preCond { return preCond{op: acextract.OpTrue, leaf: -1} }
 // compilePreCond lowers an AST to leaf IDs under the "unindexed literal is
 // TRUE" rule: AND drops unusable leaves, OR with any unusable/TRUE branch
 // becomes TRUE (blocker item 3). This mirrors acextract.Simplify exactly.
-func compilePreCond(e *acextract.BoolExpr, leafID map[string]int32) preCond {
+func compilePreCond(e *acextract.BoolExpr, leafID map[literalKey]int32) preCond {
 	if e == nil {
 		return condTrue()
 	}
@@ -119,12 +119,17 @@ func compilePreCond(e *acextract.BoolExpr, leafID map[string]int32) preCond {
 	}
 }
 
-func leafKey(e *acextract.BoolExpr) string {
-	key := string(e.Lit)
-	if e.Folded {
-		key = "\x00fold:" + key
-	}
-	return key
+// literalKey is the structured identity of an indexed leaf (review P0-2):
+// identity must never be built by string concatenation, because a raw
+// pattern literal can itself contain the prefix or separator bytes and
+// collide with a folded key of another rule.
+type literalKey struct {
+	Text   string
+	Folded bool
+}
+
+func leafKey(e *acextract.BoolExpr) literalKey {
+	return literalKey{Text: string(e.Lit), Folded: e.Folded}
 }
 
 // evalPreCond evaluates a compiled condition against per-request presence
@@ -277,7 +282,7 @@ func buildFieldPrefilter(rules []*regexNode, extractCache map[string]acextract.R
 	fp := &fieldPrefilter{
 		leafCount: 0,
 	}
-	leafID := make(map[string]int32)
+	leafID := make(map[literalKey]int32)
 	var sensPatterns [][]byte
 	var foldPatterns [][]byte
 	condCount := 0
@@ -298,10 +303,7 @@ func buildFieldPrefilter(rules []*regexNode, extractCache map[string]acextract.R
 		}
 		// index leaves
 		for _, leaf := range res.Leaves {
-			key := leaf.Text
-			if leaf.Folded {
-				key = "\x00fold:" + key
-			}
+			key := literalKey{Text: leaf.Text, Folded: leaf.Folded}
 			if _, exists := leafID[key]; exists {
 				continue
 			}
@@ -381,14 +383,23 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fie
 			}
 		}
 	}
-	if len(fieldValue) >= fp.minLen() {
-		if fp.sensitive != nil {
-			tm.pfMetrics.acOutputCount.Add(fp.sensitive.scan([]byte(fieldValue), func(id int32) {
-				mark(fp.sensPatLeaves[id])
-			}))
-		}
-		if fp.folded != nil {
-			lowered := acextract.LowerInput(fieldValue)
+	// Per-automaton length gates (review P0-1): the sensitive automaton
+	// scans the raw bytes, the folded automaton scans the lowered bytes —
+	// and unicode.ToLower does NOT preserve UTF-8 byte length (e.g.
+	// U+023A LATIN CAPITAL LETTER A WITH STROKE → U+2C65 grows 2→3 bytes;
+	// U+0130 → 'i' shrinks 2→1). Gating both on the raw length could skip a
+	// folded scan whose lowered input is long enough to contain the pattern
+	// and wrongly prove absence. Each gate uses the length of the data that
+	// automaton actually scans. A gate that skips is still sound: the
+	// pattern cannot be a substring of shorter data.
+	if fp.sensitive != nil && len(fieldValue) >= fp.sensitive.minLen {
+		tm.pfMetrics.acOutputCount.Add(fp.sensitive.scan([]byte(fieldValue), func(id int32) {
+			mark(fp.sensPatLeaves[id])
+		}))
+	}
+	if fp.folded != nil {
+		lowered := acextract.LowerInput(fieldValue)
+		if len(lowered) >= fp.folded.minLen {
 			tm.pfMetrics.acOutputCount.Add(fp.folded.scan([]byte(lowered), func(id int32) {
 				mark(fp.foldPatLeaves[id])
 			}))
@@ -396,20 +407,6 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fie
 	}
 	tm.pfMetrics.uniqueLiteralHitCount.Add(uniqueHits)
 	return &fieldScan{present: present}
-}
-
-func (fp *fieldPrefilter) minLen() int {
-	m := -1
-	if fp.sensitive != nil && (fp.sensitive.minLen < m || m == -1) {
-		m = fp.sensitive.minLen
-	}
-	if fp.folded != nil && (fp.folded.minLen < m || m == -1) {
-		m = fp.folded.minLen
-	}
-	if m < 0 {
-		m = 0
-	}
-	return m
 }
 
 // matchRegexPrefiltered is the single decision point used by both
