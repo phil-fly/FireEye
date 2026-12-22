@@ -273,3 +273,51 @@ go test . -bench "BenchmarkRealworldDetect" -benchtime 2s -run XXX       # on/of
 ```
 
 已知限制：soft budget 的总超冲量以"最后启动正则的 MatchTimeout"为界（默认 100ms）；预算耗尽后的正则条件保持未知，由调用方通过 Incomplete 标志决定重试或告警；Git 未提交（待授权）。
+
+---
+
+# 审查修复记录（2026-12-22，PR #2 审查意见）
+
+## 19. P0 修复（漏报/误报级）
+
+| 问题 | 修复 | 回归测试 |
+|---|---|---|
+| P0-1 folded 长度预判：`fp.minLen()` 用原始字节长度与折叠模式长度比较；ToLower 不保字节数（Ⱥ 2B→ⱥ 3B、İ 2B→i 1B） | scanFieldPrefilter 改为**各自动机按其实际扫描数据长度**独立门控：sensitive 用 `len(fieldValue)`，folded 用 `len(lowered)`；被门控跳过仍 sound（更短数据不可能含更长模式） | `TestPrefilterFoldedLengthGateRegression`（(?i)Ⱥ/Ⱥ）+ 公共对抗语料新增 folded-length-grow/shrink 事件（三套等价套件全跑） |
+| P0-2 字面量身份键 `"\x00fold:"+text` 可被原始字面量碰撞 | 全链路改结构化键 `literalKey{Text, Folded}`：ast.go Simplify/Leaves、prefilter.go leafID/compilePreCond | `TestPrefilterLiteralKeyNoCollision`（原始 `\x00fold:abc` vs `(?i)abc` 跨规则碰撞） |
+| P0-3 负向正则超时/预算跳过被 `return rule.Negate` 反转为确认命中 | match.go 全链路改三态 `triState`（false/true/unknown）：verifyOK 的超时/跳过/其他错误返回 unknown；Negate 只反转已确定结果；AND 组 unknown 不确认、OR 组 unknown 不确认；matchTree/matchAll 仅 triTrue 算命中 | `TestNegateRegexTimeoutNeverConfirmsHit`、`TestNegateRegexBudgetSkipNeverConfirmsHit`、`TestNegateRegexUnknownInsideANDGroup`（验收：所有 unknown 场景均无确认命中，TimeoutCount/SkippedRegexCount 正确区分） |
+
+## 20. P1 修复
+
+| 问题 | 修复 |
+|---|---|
+| P1-4 `a{100000000}` 在规则加载期分配数亿 rune | `n.Min() > maxLiteralRunes` 在 repRune 分配**前**检查（超限放宽为 TRUE，sound）；新增语法树遍历节点预算 maxSyntaxNodes=8192（遍历中即回退，不在建 AST 后才检查） |
+| P1-5 预算未覆盖 AC 扫描与字段处理 | matchTree/matchAll/collectDirectCandidates/evaluatePendingRegex 的字段循环入口检查 deadline；AC 扫描后超时即标记 incomplete（扫描本身超冲也如实上报，不再出现"扫描耗尽预算却报正常未命中"） |
+| P1-6 真实语料测试 CI 静默跳过 | 提交合成语料 `testdata/ci-rules-corpus.json`（220 条，覆盖 11 类构造）+ SHA256 完整性门禁 + **永不跳过**的等价性测试 `TestCICorpusPrefilterEquivalence`；真实 2303 条 fixture 保持本地可选（可能含敏感检测逻辑，不入库） |
+| P1-7 对外统计缺预算跳过口径 | `DetectionResult`/`MultiDetectionResult` 新增 `SkippedRegexCount`、`OtherErrorCount`；`TimeoutCount` 只计真实运行超时；README 契约同步修正 |
+| 三.1 非法 UTF-8 测试无断言 | 改为真实断言：`scanFieldPrefilter(fp, invalidUTF8) == nil`、合法值 scan != nil、双引擎检测等价 |
+| 三.2 等价测试被正缓存污染 | 三套等价测试全部改用**两个全新引擎**（同规则、隔离 ruleCache）；AND 组测试同步修正 |
+| 三.3 延迟报告/基准缓存污染 | 新增 `ResetMatchCache()`；延迟报告每样本冷测量 + 独立缓存命中段；新增 `BenchmarkRealworldDetectCold` + `FIREEYE_BENCH_PREFILTER=off` 开关 |
+
+## 21. 缓存隔离后的修正基准数据
+
+冷测量（每样本 ResetMatchCache，非缓存命中）：
+
+| 场景 | cold off (p50) | cold on (p50) | 提升 |
+|---|---|---|---|
+| wp-exploit | 4,026 µs | 456 µs | 8.8× |
+| sql-scan | 3,352 µs | 553 µs | 6.1× |
+| long-repeat | 157,523 µs | 608 µs | 259× |
+| case-variant | 2,458 µs | 43 µs | 57× |
+| invalid-utf8 | 633 µs | 493 µs | 1.3× |
+
+BenchmarkRealworldDetectCold（`go test -bench BenchmarkRealworldDetectCold`）：wp-exploit 3.91ms(off)→506µs(on) 7.7×；nuclei-noise 4.88ms→509µs 9.6×；wp-probe 3.93ms→468µs 8.4×；sql-scan 3.21ms→583µs 5.5×。缓存命中路径 hit_off ≈ hit_on（4-5µs，AC 不影响缓存路径）——此前报告的提速数字在冷测量下成立，非缓存污染产物。
+
+R = 99.7%（excluded 1,429,200 / checks 1,433,400，11 事件 × 300 样本）。
+
+## 22. 未处理项与说明
+
+- **AC failure 链遍历放大**（审查 四.4）：确认为已知性能项，采用 output-link 优化属后续工作，不影响无损证明；启用阈值 4.9 的综合成本模型同批跟进。
+- **阶段拆分**（审查 四）：本 PR 保留三阶段单合并单元，但提交边界清晰（见提交列表）；如需拆分可在合并前按文件边界整理。
+- 其他错误（非超时 match error）的引擎级负向测试无法确定性构造（regexp2 v1.11.4 无可注入错误源），由 triState 单元路径与超时路径同一返回分支保证，`TestMatchExecutionClassification` 钉死分类。
+
+验证：`go test ./...` 全绿；`go test -race . ./acextract/` 0 竞争；`go vet ./...` 干净。

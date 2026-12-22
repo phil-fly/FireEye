@@ -262,13 +262,20 @@ engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
 - A regex whose configured `MatchTimeout` exceeds the remaining budget is
   never started; regexes already started may run up to their own
   `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
+  The budget also covers field processing and AC scanning: once the
+  deadline has passed, remaining fields are not processed and the AC scan
+  itself cannot silently overrun.
 - When the budget runs out, remaining regex conditions stay **unknown**: the
-  result is flagged `Incomplete` with `TimeoutCount > 0` and must never be
-  counted as a confirmed miss. Already-determined matches are kept.
+  result is flagged `Incomplete` and must never be counted as a confirmed
+  miss. Already-determined matches are kept. The counters distinguish the
+  causes: `TimeoutCount` (regex RAN and hit its own timeout),
+  `SkippedRegexCount` (regex never started, budget too small),
+  `OtherErrorCount` (non-timeout match errors).
 - A regex that hits its own single-regex timeout likewise flags
-  `Incomplete`/`TimeoutCount` — timeouts are never silently folded into a
-  normal miss, and a timed-out condition can neither confirm a match nor
-  poison an AND group.
+  `Incomplete` — timeouts are never silently folded into a normal miss, a
+  timed-out condition can neither confirm a match nor poison an AND group,
+  and `Negate` inverts only determined outcomes (an unknown negated regex
+  never becomes a confirmed hit).
 - Shared `regexp2` instances are never mutated by the budget mechanism.
 
 ### Equivalence Test Coverage
@@ -293,6 +300,13 @@ corpus covering 11 classes, each targeting a specific soundness trap:
 The same classes feed the randomized differential tests in `acextract/`
 (167k+ random pattern/input pairs, 49k+ real-rule corpus pairs, zero
 counterexamples).
+
+Equivalence tests run on **two fresh engines** (identical rules, isolated
+positive-result caches), so the AC-enabled run never rides the off run's
+cache. CI additionally runs a mandatory (never-skipped) equivalence gate
+over a committed synthetic corpus (`testdata/ci-rules-corpus.json`, SHA256
+pinned in `ci_corpus_test.go`); the real 2,303-rule fixture stays a local
+opt-in extra because it may contain customer-sensitive detection logic.
 
 ## Development
 
