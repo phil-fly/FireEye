@@ -31,6 +31,10 @@ type matchExecution struct {
 	deadline time.Time
 	budgeted bool
 
+	// now is an optional clock override for deterministic tests; nil means
+	// time.Now. Production executions never set it.
+	now func() time.Time
+
 	completedRegexCount int64 // regex executions that ran to completion (match or no-match)
 	skippedRegexCount   int64 // regex conditions not started because the budget could not cover their MatchTimeout
 	timeoutRegexCount   int64 // regex executions classified as match-timeout (single-regex timeout)
@@ -52,18 +56,25 @@ func newMatchExecution(budget time.Duration) *matchExecution {
 	return &matchExecution{budgeted: true, deadline: time.Now().Add(budget)}
 }
 
+func (ex *matchExecution) nowFunc() time.Time {
+	if ex != nil && ex.now != nil {
+		return ex.now()
+	}
+	return time.Now()
+}
+
 // remaining returns the remaining budget; MaxInt64 when unbudgeted or nil.
 func (ex *matchExecution) remaining() time.Duration {
 	if ex == nil || !ex.budgeted {
 		return time.Duration(math.MaxInt64)
 	}
-	return time.Until(ex.deadline)
+	return ex.deadline.Sub(ex.nowFunc())
 }
 
 // exhausted reports whether the deadline has passed. A nil execution is
 // unbudgeted and never exhausted.
 func (ex *matchExecution) exhausted() bool {
-	return ex != nil && ex.budgeted && !ex.deadline.IsZero() && time.Now().After(ex.deadline)
+	return ex != nil && ex.budgeted && !ex.deadline.IsZero() && ex.nowFunc().After(ex.deadline)
 }
 
 func (ex *matchExecution) markIncomplete() {

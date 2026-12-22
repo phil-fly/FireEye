@@ -53,29 +53,56 @@ func TestCacheKeyHashNotChargedToBudget(t *testing.T) {
 
 // TestExactHitsCollectedBeforeACScan is the structural guarantee behind P1-1:
 // exact-value candidates for ALL fields are collected in phase A before any
-// field's AC scan can consume the budget. Phase A is O(1) index lookups, while
-// phase B must validate, fold and AC-scan a 64MB RawQuery — large enough to
-// exhaust the 100ms budget reliably even under race/loaded CI, while leaving
-// phase A a wide timing margin (round-4 made phase A bucket traversals
-// budget-bounded too, so a 25ms window could expire before phase A finished).
-// (The earlier version set deadline=-1h on an UNBUDGETED execution, where
+// budget-consuming phase-B work (AC scan / regex / scan rules). Round-4 P1-3
+// made phase-A bucket traversals budget-bounded too, so racing a wall-clock
+// deadline against phase A is inherently flaky under loaded race CI. Inject a
+// deterministic clock instead: it stays before the deadline for exactly the
+// number of exhausted() checks phase A performs, then jumps past the deadline
+// at phase-B entry. No wall-clock assumption and no large input allocation.
+// (An earlier version set deadline=-1h on an UNBUDGETED execution, where
 // exhausted() is always false — a vacuous precondition round-4 review caught.)
 func TestExactHitsCollectedBeforeACScan(t *testing.T) {
 	engine := newBudgetEngine(t, p1Rules())
 	engine.SetPrimaryFields([]string{"Method", "RawQuery"})
-	engine.SetGlobalBudget(100 * time.Millisecond)
 	state := engine.stateSnapshot()
-	ex := newMatchExecution(engine.GlobalBudget())
-	ex.metrics = &engine.pfMetrics
+
+	methodExact := state.ruleTree.fieldNodes["Method"].valueNodes["GET"]
+	if methodExact == nil {
+		t.Fatal("precondition: Method=GET exact bucket must exist")
+	}
+	// Phase A calls ex.exhausted() once per primary field (outer loop), once
+	// per sourceField (inner loop), once per exact-bucket rule, and once per
+	// default-bucket rule.
+	phaseAChecks := len(state.primaryFields)*2 + len(methodExact.prioritizedRules) + len(state.ruleTree.defaultRulePairs)
+
+	t0 := time.Unix(1_700_000_000, 0)
+	clockCalls := 0
+	ex := &matchExecution{
+		budgeted: true,
+		deadline: t0.Add(100 * time.Millisecond),
+		metrics:  &engine.pfMetrics,
+		now: func() time.Time {
+			clockCalls++
+			if clockCalls <= phaseAChecks {
+				return t0
+			}
+			return t0.Add(time.Second) // past deadline at phase-B entry
+		},
+	}
 
 	candidates := engine.collectDirectCandidates(map[string]string{
 		"Method":   "GET",
-		"RawQuery": strings.Repeat("abcdefghij", 6400000), // 64MB
+		"RawQuery": "no-indexed-literal",
 	}, state.ruleTree, state.primaryFields, false, ex)
+	callsAfterCollect := clockCalls
 
 	if !ex.budgeted || !ex.exhausted() || !ex.incomplete {
-		t.Fatalf("precondition: phase-B scan must exhaust the budget; budgeted=%v exhausted=%v incomplete=%v",
+		t.Fatalf("precondition: phase-B entry must be exhausted; budgeted=%v exhausted=%v incomplete=%v",
 			ex.budgeted, ex.exhausted(), ex.incomplete)
+	}
+	if callsAfterCollect != phaseAChecks+1 || engine.pfMetrics.acScanNanos.Load() != 0 {
+		t.Fatalf("phase-B work started before budget expiry: clockCalls=%d want=%d acScanNanos=%d",
+			callsAfterCollect, phaseAChecks+1, engine.pfMetrics.acScanNanos.Load())
 	}
 	found := false
 	for _, c := range candidates {
