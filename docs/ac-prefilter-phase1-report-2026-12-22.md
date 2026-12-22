@@ -460,7 +460,7 @@ R_t 从 99.9% 调整为 99.2%，原因是旧口径既重复累加累计快照、
 - `collectFieldCandidates` 的 exact-value 桶遍历；
 - `collectIndexedEntriesWithSensitivity` 的 default 桶追加。
 
-语义统一为：预算耗尽时**已收集**的候选保留（确定性命中不丢失），未处理候选标记 unknown，`Incomplete=true`，绝不把截断结果解释为"完整未命中"。同时修正 `TestExactHitsCollectedBeforeACScan`：旧测试在 `budgeted=false` 的执行上改 deadline，`exhausted()` 恒为 false，是"假通过"；改为真实 25ms 预算 + 16MB RawQuery 在 Phase B 耗尽，断言 Phase A 候选仍在且 run 标记 incomplete。
+语义统一为：预算耗尽时**已收集**的候选保留（确定性命中不丢失），未处理候选标记 unknown，`Incomplete=true`，绝不把截断结果解释为"完整未命中"。同时修正 `TestExactHitsCollectedBeforeACScan`：旧测试在 `budgeted=false` 的执行上改 deadline，`exhausted()` 恒为 false，是"假通过"；改为真实预算 + 大字段在 Phase B 耗尽，断言 Phase A 候选仍在且 run 标记 incomplete。CI Run（head 67757ae）`go test -race ./...` 暴露该测试 25ms/16MB 窗口过窄——Phase A 桶遍历补预算边界后，race 负载下可能尚未收集完 exact 候选就已耗尽；将窗口调整为 100ms/64MB（Phase A 仅 O(1) 索引查找，Phase B 需校验+折叠+AC 扫描 64MB），本地 `-count=10` 与 `-race -count=5` 稳定通过，未改动引擎预算语义。
 
 回归：`TestExactBucketBudgetBounded`（500 条同值规则 + 1ns 预算）、`TestDefaultBucketBudgetBounded`（500 条 default 规则 + 1ns 预算），均断言候选数 < 规则总数且 incomplete。
 

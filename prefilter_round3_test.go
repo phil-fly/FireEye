@@ -53,22 +53,24 @@ func TestCacheKeyHashNotChargedToBudget(t *testing.T) {
 
 // TestExactHitsCollectedBeforeACScan is the structural guarantee behind P1-1:
 // exact-value candidates for ALL fields are collected in phase A before any
-// field's AC scan can consume the budget. The 16MB RawQuery scan reliably
-// exhausts the 25ms budget in phase B; the Method=GET guaranteed candidate
-// must still be present because phase A ran first. (The earlier version set
-// deadline=-1h on an UNBUDGETED execution, where exhausted() is always false
-// — a vacuous precondition that round-4 review caught.)
+// field's AC scan can consume the budget. Phase A is O(1) index lookups, while
+// phase B must validate, fold and AC-scan a 64MB RawQuery — large enough to
+// exhaust the 100ms budget reliably even under race/loaded CI, while leaving
+// phase A a wide timing margin (round-4 made phase A bucket traversals
+// budget-bounded too, so a 25ms window could expire before phase A finished).
+// (The earlier version set deadline=-1h on an UNBUDGETED execution, where
+// exhausted() is always false — a vacuous precondition round-4 review caught.)
 func TestExactHitsCollectedBeforeACScan(t *testing.T) {
 	engine := newBudgetEngine(t, p1Rules())
 	engine.SetPrimaryFields([]string{"Method", "RawQuery"})
-	engine.SetGlobalBudget(25 * time.Millisecond)
+	engine.SetGlobalBudget(100 * time.Millisecond)
 	state := engine.stateSnapshot()
 	ex := newMatchExecution(engine.GlobalBudget())
 	ex.metrics = &engine.pfMetrics
 
 	candidates := engine.collectDirectCandidates(map[string]string{
 		"Method":   "GET",
-		"RawQuery": strings.Repeat("abcdefghij", 1600000),
+		"RawQuery": strings.Repeat("abcdefghij", 6400000), // 64MB
 	}, state.ruleTree, state.primaryFields, false, ex)
 
 	if !ex.budgeted || !ex.exhausted() || !ex.incomplete {
