@@ -213,7 +213,7 @@ func TestCICorpusEquivalenceGateDoesNotSkip(t *testing.T) {
 // returning true aborts the scan and reports completed=false.
 func TestACScanStopCallbackAborts(t *testing.T) {
 	a := newACA([][]byte{[]byte("needle")})
-	data := []byte(strings.Repeat("ab", acScanDeadlineCheckInterval*4)) // > 2 check intervals
+	data := strings.Repeat("ab", acScanDeadlineCheckInterval*4) // > 2 check intervals
 	outputs, completed := a.scan(data, func(int32) { t.Fatal("unexpected hit") }, func() bool { return true })
 	if completed {
 		t.Fatal("stop()==true must abort the scan (completed=false)")
@@ -222,7 +222,7 @@ func TestACScanStopCallbackAborts(t *testing.T) {
 		t.Fatalf("aborted scan output = %d, want 0", outputs)
 	}
 	// A never-triggering stop must complete the full pass.
-	outputs, completed = a.scan([]byte("xxneedleyy"), func(int32) {}, func() bool { return false })
+	outputs, completed = a.scan("xxneedleyy", func(int32) {}, func() bool { return false })
 	if !completed || outputs != 1 {
 		t.Fatalf("full scan: completed=%v outputs=%d, want true/1", completed, outputs)
 	}

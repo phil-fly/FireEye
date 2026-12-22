@@ -243,7 +243,12 @@ const acScanDeadlineCheckInterval = 4096
 // completed=false. An aborted scan's partial output MUST be discarded by
 // the caller: absence facts derived from a partial pass are unsound and
 // must never participate in exclusion decisions.
-func (a *acAutomaton) scan(data []byte, onPattern func(patternID int32), stop func() bool) (int64, bool) {
+//
+// Round-4 P1-1: data is a string read byte-by-byte by index; the automaton
+// never copies it to []byte. The previous []byte(fieldValue)/[]byte(lowered)
+// conversions at the call sites duplicated the entire field BEFORE the first
+// deadline check, so cancellation could not bound that memory work.
+func (a *acAutomaton) scan(data string, onPattern func(patternID int32), stop func() bool) (int64, bool) {
 	var outputs int64
 	cur := int32(0)
 	for i := 0; i < len(data); i++ {
@@ -462,7 +467,7 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *
 	// pattern cannot be a substring of shorter data.
 	if fp.sensitive != nil && len(fieldValue) >= fp.sensitive.minLen {
 		scanStart := time.Now()
-		outputs, completed := fp.sensitive.scan([]byte(fieldValue), func(id int32) {
+		outputs, completed := fp.sensitive.scan(fieldValue, func(id int32) {
 			mark(fp.sensPatLeaves[id])
 		}, stop)
 		tm.pfMetrics.acScanNanos.Add(int64(time.Since(scanStart)))
@@ -480,7 +485,7 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *
 			aborted = true
 		} else if len(lowered) >= fp.folded.minLen {
 			scanStart := time.Now()
-			outputs, completed := fp.folded.scan([]byte(lowered), func(id int32) {
+			outputs, completed := fp.folded.scan(lowered, func(id int32) {
 				mark(fp.foldPatLeaves[id])
 			}, stop)
 			tm.pfMetrics.acScanNanos.Add(int64(time.Since(scanStart)))

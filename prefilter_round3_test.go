@@ -51,23 +51,30 @@ func TestCacheKeyHashNotChargedToBudget(t *testing.T) {
 	}
 }
 
-// TestExactHitsCollectedBeforeACScan is the structural (timing-independent)
-// guarantee behind P1-1: exact-value candidates for ALL fields are collected
-// in phase A before any field's AC scan can consume the budget. We assert this
-// by exhausting the budget BEFORE collection — phase A must still yield the
-// guaranteed candidate, so the retention logic always has something to keep.
+// TestExactHitsCollectedBeforeACScan is the structural guarantee behind P1-1:
+// exact-value candidates for ALL fields are collected in phase A before any
+// field's AC scan can consume the budget. The 16MB RawQuery scan reliably
+// exhausts the 25ms budget in phase B; the Method=GET guaranteed candidate
+// must still be present because phase A ran first. (The earlier version set
+// deadline=-1h on an UNBUDGETED execution, where exhausted() is always false
+// — a vacuous precondition that round-4 review caught.)
 func TestExactHitsCollectedBeforeACScan(t *testing.T) {
 	engine := newBudgetEngine(t, p1Rules())
 	engine.SetPrimaryFields([]string{"Method", "RawQuery"})
+	engine.SetGlobalBudget(25 * time.Millisecond)
 	state := engine.stateSnapshot()
 	ex := newMatchExecution(engine.GlobalBudget())
-	ex.deadline = time.Now().Add(-time.Hour) // already exhausted
+	ex.metrics = &engine.pfMetrics
 
 	candidates := engine.collectDirectCandidates(map[string]string{
 		"Method":   "GET",
 		"RawQuery": strings.Repeat("abcdefghij", 1600000),
 	}, state.ruleTree, state.primaryFields, false, ex)
 
+	if !ex.budgeted || !ex.exhausted() || !ex.incomplete {
+		t.Fatalf("precondition: phase-B scan must exhaust the budget; budgeted=%v exhausted=%v incomplete=%v",
+			ex.budgeted, ex.exhausted(), ex.incomplete)
+	}
 	found := false
 	for _, c := range candidates {
 		if c.ruleID == "r-guaranteed" && c.guaranteed {

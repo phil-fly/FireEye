@@ -274,19 +274,32 @@ deadline** derived from the monotonic clock:
 engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
 ```
 
-- **Cache-key hashing is not detection work.** The event's SHA256 cache key
-  is computed *before* the budget starts, so a large event field cannot
-  consume the detection budget on cache infrastructure alone.
+- **Detection budget ≠ request-level resource ceiling.** `GlobalBudget` bounds
+  the *detection* phase (preprocessing, candidate collection, regex
+  evaluation), not the total CPU/memory of a `Detect`/`DetectAll` call. In
+  particular the event's SHA256 cache key is computed *before* the budget
+  starts — cache infrastructure is not detection work — and is therefore not
+  bounded by `GlobalBudget`. For very large events (e.g. a 64 MB field whose
+  hash alone costs tens of ms) consider an input-size limit at the caller, or
+  disabling the positive cache, so hashing cannot bypass the budget's intent.
+  This is an explicit, documented boundary rather than a hidden omission.
 - A regex whose configured `MatchTimeout` exceeds the remaining budget is
   never started; regexes already started may run up to their own
   `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
   The budget covers **all** field preprocessing: UTF-8 validation,
   rune-wise case folding, the AC byte scans, scan-rule traversal and regex
   evaluation each poll the deadline every 4 KiB (per rule for scan rules)
-  and abort promptly. Any aborted preprocessing discards its partial
-  literal-presence bitmap — it can never be used to prove a literal absent.
-  Overshoot is therefore bounded by the last started regex's `MatchTimeout`
-  plus at most one 4 KiB processing window, not by a fixed time allowance.
+  and abort promptly. Case folding streams from the input string into an
+  incrementally grown buffer, and the AC automaton scans the string by index
+  — neither copies the whole field before the first deadline check, so an
+  aborted pass allocates only about one chunk regardless of field size.
+  Any aborted preprocessing discards its partial literal-presence bitmap —
+  it can never be used to prove a literal absent. Candidate pre-collection
+  (exact-value buckets and the default bucket) is also budget-bounded: once
+  the deadline passes, already-collected hits are kept, unvisited candidates
+  stay unknown, and the run is flagged incomplete. Overshoot is therefore
+  bounded by the last started regex's `MatchTimeout` plus at most one 4 KiB
+  processing window, not by a fixed time allowance.
 - When the budget runs out, remaining regex conditions stay **unknown**: the
   result is flagged `Incomplete` and must never be counted as a confirmed
   miss. Already-determined matches are kept: candidates proven by their
@@ -337,6 +350,14 @@ cache. CI additionally runs a mandatory (never-skipped) equivalence gate
 over a committed synthetic corpus (`testdata/ci-rules-corpus.json`, SHA256
 pinned in `ci_corpus_test.go`); the real 2,303-rule fixture stays a local
 opt-in extra because it may contain customer-sensitive detection logic.
+
+**Performance acceptance boundary:** a green CI run proves the regression
+suite, race/equivalence gates and static analysis — it does **not** reproduce
+the performance figures below. `TestPerformanceAcceptance` skips when the
+2,303-rule real fixture is absent, so `R_t`, latency percentiles, CPU/RSS and
+automaton-memory numbers are **local opt-in measurements**, not CI-asserted
+results. `R_t = 99.2%` (report §25) was measured locally with that fixture;
+treat it as a local acceptance record rather than a CI guarantee.
 
 ## Development
 

@@ -24,7 +24,7 @@ func TestACAutomatonScan(t *testing.T) {
 	}
 	hits := map[string]int{}
 	var mu sync.Mutex
-	outputs, completed := a.scan([]byte("xxabcdeyyabcxyz"), func(id int32) {
+	outputs, completed := a.scan("xxabcdeyyabcxyz", func(id int32) {
 		mu.Lock()
 		hits[[]string{"abc", "bcd", "cde", "abcde", "xyz"}[id]]++
 		mu.Unlock()
@@ -48,7 +48,7 @@ func TestACAutomatonScan(t *testing.T) {
 	}
 	// no hits
 	hits = map[string]int{}
-	outputs, _ = a.scan([]byte("zzz"), func(id int32) { t.Fatal("unexpected hit") }, nil)
+	outputs, _ = a.scan("zzz", func(id int32) { t.Fatal("unexpected hit") }, nil)
 	if outputs != 0 {
 		t.Fatalf("expected 0 outputs, got %d", outputs)
 	}
@@ -57,7 +57,7 @@ func TestACAutomatonScan(t *testing.T) {
 func TestACAutomatonDuplicatePatterns(t *testing.T) {
 	a := newACA([][]byte{[]byte("abc"), []byte("abc"), []byte("abc")})
 	counts := map[int32]int{}
-	a.scan([]byte("abcabc"), func(id int32) { counts[id]++ }, nil)
+	a.scan("abcabc", func(id int32) { counts[id]++ }, nil)
 	if len(counts) != 1 || counts[0] != 2 {
 		t.Fatalf("dedup failed: %v", counts)
 	}

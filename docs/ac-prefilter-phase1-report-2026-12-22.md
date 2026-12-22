@@ -432,3 +432,43 @@ R_t 从 99.9% 调整为 99.2%，原因是旧口径既重复累加累计快照、
 ### 验证
 
 `go test ./... -count=1` 全绿；新增回归 `-count=3` 稳定；`go test -race .` 0 竞争；`go vet ./...` 干净。CI 门禁 `go test -run 'TestCICorpus' -v -count=1 .` 不跳过、真实执行 committed 220 条语料等价性。
+
+## 26. 第四轮审查修复（head 3f630a5，CI Run #19）
+
+审查基线：PR #2 第四轮（head 3f630a52e7f6398ddbfc288ca71bd8132d07dfd3）。CI Run #19 全绿（含显式等价性门禁 220 条提交语料真实执行、无 Skip）。上一轮的结果正确性修复全部保留；本轮聚焦资源预算的三个盲区与两个边界澄清。
+
+### P1-1 消除预算检查前的整块内存复制
+
+两个层面各有全量复制发生在 deadline 检查之前：
+
+1. `acextract.LowerInputBounded`：旧实现先 `[]byte(input)` 复制整块输入、rune 路径先 `make([]rune, 0, len(input))` 按字节长度预分配（多字节输入可放大到 4 倍内存），之后才轮询 stop。重写为直接从 input string 逐字节/逐 rune 流式写入一个从 4KiB 增量增长的 byte buffer：首次 stop 检查在至多 4KiB 之后，非 ASCII 用固定 `utf8.UTFMax` 缓冲重新编码（保留 Ⱥ 2→3、İ 2→1 的长度可变语义），完成时输出与 `LowerInput` 逐字节一致。
+2. `acAutomaton.scan`：签名由 `data []byte` 改为 `data string`，按 `data[i]` 取字节，不再复制。`scanFieldPrefilter` 去掉 `[]byte(fieldValue)` / `[]byte(lowered)` 两处转换，直接把 string 交给自动机。
+
+回归：`TestLowerInputBoundedAbortAllocBounded`（64MB ASCII，立即 abort 分配 <2MB，旧实现 ≥64MB）、`TestLowerInputBoundedNonASCIIAbortAllocBounded`（48MB 中文，防 rune 预分配）、`TestACScanAbortAllocBounded`（64MB scan 分配 <2MB）、原 `TestLowerInputBoundedMatchesLowerInput` 继续保证折叠等价性，另修正其中一处"假通过"。
+
+### P1-2 正则节点遍历在预算耗尽时整体停止
+
+`evaluatePendingRegex`（分组路径）和 `collectDirectCandidates`（直连路径）的 `for idx, regexNode := range fieldNode.regexRules` 循环入口增加 `ex.exhausted()` 检查：耗尽即 `markIncomplete()` 并 `break`，不再逐条调用 `matchRegexBudgeted` 只为收到 `errBudgetExhausted`——此前当字段有大量不可预筛正则（`prefilter==nil`、AC 中断保护不触发）时，工作量仍与规则数成正比。未访问的条件保持 unknown，绝不解释为确认未命中。
+
+回归：`TestRegexTraversalStopsAtDeadline`（200 条无字面量正则 + 1ns 预算，regexp2 进入次数 delta=0）、`TestGroupedRegexTraversalStopsAtDeadline`（分组路径同契约）。
+
+### P1-3 候选预收集预算边界
+
+精确命中桶与 default 桶可能持有大量规则，此前无预算约束地全量追加。现三处补预算检查：
+
+- `collectDirectCandidates` Phase A 的 exact-value 桶遍历、default 桶追加；
+- `collectFieldCandidates` 的 exact-value 桶遍历；
+- `collectIndexedEntriesWithSensitivity` 的 default 桶追加。
+
+语义统一为：预算耗尽时**已收集**的候选保留（确定性命中不丢失），未处理候选标记 unknown，`Incomplete=true`，绝不把截断结果解释为"完整未命中"。同时修正 `TestExactHitsCollectedBeforeACScan`：旧测试在 `budgeted=false` 的执行上改 deadline，`exhausted()` 恒为 false，是"假通过"；改为真实 25ms 预算 + 16MB RawQuery 在 Phase B 耗尽，断言 Phase A 候选仍在且 run 标记 incomplete。
+
+回归：`TestExactBucketBudgetBounded`（500 条同值规则 + 1ns 预算）、`TestDefaultBucketBudgetBounded`（500 条 default 规则 + 1ns 预算），均断言候选数 < 规则总数且 incomplete。
+
+### 边界澄清（非隐蔽实现错误，需产品侧接受）
+
+1. **性能验收边界**：`TestPerformanceAcceptance` 在无 2303 条真实 fixture 时 Skip。CI Run #19 的绿色证明的是回归/Race/220 条合成语料等价性/静态分析，**不证明**真实规则下的 R_t=99.2%、延迟分位数与自动机内存。这些是本地 opt-in 验收数据，README 与 §25 已明确区分，不得把 CI 全绿等同于真实语料性能验收通过。
+2. **预算契约边界**：`generateCacheKey` 的 SHA256 在检测预算之外（缓存在基础设施，不是检测工作）。`GlobalBudget` 限制的是检测阶段，不是整个 `DetectDetailed` 调用的 CPU/内存上限。对超大事件应由调用方设输入大小上限或关闭正向缓存，避免哈希成为预算绕过点。README 已注明。
+
+### 验证
+
+新增 `prefilter_round4_test.go`（7 个回归），`-count=3` 稳定；修正的 round-3 预收集测试 `budgeted=true` 下稳定通过。`go test ./... -count=1` 全绿、`go vet ./...` 干净；完整 `-race` 与 CI 门禁结果随提交后 CI Run 记录。

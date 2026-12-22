@@ -93,51 +93,25 @@ func LowerInput(input string) string {
 const lowerInputDeadlineCheckInterval = 4096
 
 // LowerInputBounded is LowerInput with a periodic cancellation check. It is
-// byte-for-byte identical to LowerInput on completion (same ASCII fast path,
-// same rune-wise unicode.ToLower folding), so folded-leaf presence facts stay
+// byte-for-byte identical to LowerInput on completion (byte-wise ASCII fold,
+// rune-wise unicode.ToLower for non-ASCII), so folded-leaf presence facts stay
 // sound. If stop returns true, folding aborts and completed=false is returned;
 // the caller MUST discard the result (an unfinished lowering cannot prove any
 // literal absent). stop may be nil for the unconditional path.
+//
+// Round-4 P1-1: the previous implementation copied the whole input with
+// []byte(input) and pre-allocated make([]rune, 0, len(input)) BEFORE its first
+// deadline check, so a huge field paid an unbounded copy/allocation even when
+// the budget had already expired. This version streams directly from the
+// input string into a small incrementally-grown byte buffer. The first stop
+// check happens after at most lowerInputDeadlineCheckInterval bytes, and an
+// aborted fold has allocated only about one chunk regardless of field size.
 func LowerInputBounded(input string, stop func() bool) (string, bool) {
 	if stop == nil {
 		return LowerInput(input), true
 	}
-	b := []byte(input)
-	allASCII := true
+	out := make([]byte, 0, lowerInputDeadlineCheckInterval)
 	checked := 0
-	for i := 0; i < len(b); i++ {
-		if checked >= lowerInputDeadlineCheckInterval {
-			if stop() {
-				return "", false
-			}
-			checked = 0
-		}
-		if b[i] >= utf8.RuneSelf {
-			allASCII = false
-			break
-		}
-		checked++
-	}
-	if allASCII {
-		checked = 0
-		for i, c := range b {
-			if checked >= lowerInputDeadlineCheckInterval {
-				if stop() {
-					return "", false
-				}
-				checked = 0
-			}
-			if c >= 'A' && c <= 'Z' {
-				b[i] = c + ('a' - 'A')
-			}
-			checked++
-		}
-		return string(b), true
-	}
-	// Rune path: decode and fold in one pass, checking the deadline
-	// periodically. Equivalent to []rune(input) + FoldRunes + string.
-	runes := make([]rune, 0, len(input))
-	checked = 0
 	for i := 0; i < len(input); {
 		if checked >= lowerInputDeadlineCheckInterval {
 			if stop() {
@@ -145,12 +119,27 @@ func LowerInputBounded(input string, stop func() bool) (string, bool) {
 			}
 			checked = 0
 		}
+		if c := input[i]; c < utf8.RuneSelf {
+			// ASCII fold: one input byte -> one output byte, no length change.
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			out = append(out, c)
+			i++
+			checked++
+			continue
+		}
+		// Non-ASCII: decode one rune, fold it, re-encode. unicode.ToLower
+		// can change the UTF-8 length (Ⱥ 2->3 bytes, İ 2->1), so encode
+		// into a fixed UTFMax buffer rather than assuming size is stable.
 		r, size := utf8.DecodeRuneInString(input[i:])
-		runes = append(runes, unicode.ToLower(r))
+		var enc [utf8.UTFMax]byte
+		n := utf8.EncodeRune(enc[:], unicode.ToLower(r))
+		out = append(out, enc[:n]...)
 		i += size
 		checked += size
 	}
-	return string(runes), true
+	return string(out), true
 }
 
 func isAllASCII(s string) bool {

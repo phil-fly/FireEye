@@ -51,6 +51,14 @@ func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string
 
 	if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
 		for _, rulePair := range valueNode.prioritizedRules {
+			if ex.exhausted() {
+				// Round-4 P1-3: an exact-value bucket may hold many rules;
+				// stop appending once the budget is gone. Already-collected
+				// candidates are kept, unvisited ones stay unknown (the run
+				// is flagged incomplete, never a confirmed miss).
+				ex.markIncomplete()
+				break
+			}
 			add(rulePair)
 		}
 	}
@@ -174,6 +182,16 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
+				if ex.exhausted() {
+					// Round-4 P1-2: stop the regex-node traversal itself once
+					// the budget is gone. matchRegexBudgeted would return
+					// errBudgetExhausted for every remaining node, so looping
+					// over them only burns time proportional to the rule
+					// count. Unexamined conditions stay unknown, never a
+					// confirmed miss; the run is flagged incomplete.
+					ex.markIncomplete()
+					break
+				}
 				progress, known := aggregates[regexNode.ruleID]
 				var gs *groupProgress
 				seen := 0
@@ -288,7 +306,16 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 	// collection cannot be starved by an expensive AC scan on a later field,
 	// so the deterministic-hit retention in matchTree always has a candidate
 	// to keep even when the budget is spent (no wall-clock assumption).
+	//
+	// Round-4 P1-3: the bucket traversals are themselves budget-bounded. A
+	// bucket can hold an unbounded number of rules, so once the deadline has
+	// passed we stop appending; already-collected hits remain, unvisited ones
+	// stay unknown and the run is flagged incomplete (never a confirmed miss).
 	for _, fieldName := range primaryFields {
+		if ex.exhausted() {
+			ex.markIncomplete()
+			break
+		}
 		fieldNode, exists := tree.fieldNodes[fieldName]
 		if !exists {
 			continue
@@ -302,18 +329,30 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 			if sourceField == "" {
 				continue
 			}
+			if ex.exhausted() {
+				ex.markIncomplete()
+				break
+			}
 			fieldValue, present := event[sourceField]
 			if !present || fieldValue == "" {
 				continue
 			}
 			if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
 				for _, rulePair := range valueNode.prioritizedRules {
+					if ex.exhausted() {
+						ex.markIncomplete()
+						break
+					}
 					appendUnique(rulePair)
 				}
 			}
 		}
 	}
 	for _, pair := range tree.defaultRulePairs {
+		if ex.exhausted() {
+			ex.markIncomplete()
+			break
+		}
 		appendUnique(pair)
 	}
 
@@ -357,6 +396,14 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
+				if ex.exhausted() {
+					// Round-4 P1-2: same traversal-level break as the grouped
+					// path — do not walk the remaining regexRules one by one
+					// just to receive errBudgetExhausted from each. The run
+					// is marked incomplete; unvisited rules stay unknown.
+					ex.markIncomplete()
+					break
+				}
 				if _, done := seen[regexNode.ruleID]; done {
 					continue
 				}
@@ -550,7 +597,17 @@ func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, 
 			entries = append(entries, tm.collectFieldCandidates(fieldNode, fieldValue, sensitivityMode, ex)...)
 		}
 	}
-	entries = append(entries, tree.defaultRulePairs...)
+	// Round-4 P1-3: the default bucket can be large; append it only while
+	// budget remains. Entries already collected stay valid; omitted ones
+	// remain unknown and the run is marked incomplete rather than reported
+	// as a confirmed miss.
+	for _, pair := range tree.defaultRulePairs {
+		if ex.exhausted() {
+			ex.markIncomplete()
+			break
+		}
+		entries = append(entries, pair)
+	}
 	return entries
 }
 
