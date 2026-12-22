@@ -46,17 +46,18 @@ func newMatchExecution(budget time.Duration) *matchExecution {
 	return &matchExecution{budgeted: true, deadline: time.Now().Add(budget)}
 }
 
-// remaining returns the remaining budget; MaxInt64 when unbudgeted.
+// remaining returns the remaining budget; MaxInt64 when unbudgeted or nil.
 func (ex *matchExecution) remaining() time.Duration {
-	if !ex.budgeted {
+	if ex == nil || !ex.budgeted {
 		return time.Duration(math.MaxInt64)
 	}
 	return time.Until(ex.deadline)
 }
 
-// exhausted reports whether the deadline has passed.
+// exhausted reports whether the deadline has passed. A nil execution is
+// unbudgeted and never exhausted.
 func (ex *matchExecution) exhausted() bool {
-	return ex.budgeted && !ex.deadline.IsZero() && time.Now().After(ex.deadline)
+	return ex != nil && ex.budgeted && !ex.deadline.IsZero() && time.Now().After(ex.deadline)
 }
 
 func (ex *matchExecution) markIncomplete() {

@@ -42,6 +42,19 @@ func (t *Engine) GlobalBudget() time.Duration {
 	return time.Duration(t.budgetNanos.Load())
 }
 
+// ResetMatchCache drops every cached positive detection result. The next
+// detection re-evaluates from the full index. Useful for cache-isolated
+// measurements and for callers that must guarantee a fresh evaluation.
+func (t *Engine) ResetMatchCache() {
+	if t == nil {
+		return
+	}
+	state := t.stateSnapshot()
+	if state != nil && state.ruleTree != nil {
+		state.ruleTree.ruleCache.reset()
+	}
+}
+
 // prefilterMetrics are the phase-2 observation counters (task 4.7). All are
 // monotonic since engine creation and safe for concurrent use.
 type prefilterMetrics struct {
@@ -137,6 +150,8 @@ func (t *Engine) DetectAllDetailedWithOptions(eventData map[string]string, opts 
 		ProcessingTimeMicros: processingTimeUs,
 		Incomplete:           ex.incomplete,
 		TimeoutCount:         int(ex.timeoutRegexCount),
+		SkippedRegexCount:    int(ex.skippedRegexCount),
+		OtherErrorCount:      int(ex.otherErrorCount),
 	}
 	for _, rule := range rules {
 		result.Matches = append(result.Matches, DetectionMatch{
@@ -156,6 +171,8 @@ func (t *Engine) detect(eventData map[string]string, sensitivityMode bool) (Dete
 	result := matchedRule.buildDetectionResult(eventData, processingTimeUs, matchedRulesCount)
 	result.Incomplete = ex.incomplete
 	result.TimeoutCount = int(ex.timeoutRegexCount)
+	result.SkippedRegexCount = int(ex.skippedRegexCount)
+	result.OtherErrorCount = int(ex.otherErrorCount)
 	return result, matchedRule
 }
 

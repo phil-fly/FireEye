@@ -144,13 +144,41 @@ func TestRealworldEngineSanity(t *testing.T) {
 	}
 }
 
+func benchPrefilterOn(b testing.TB, engine *Engine) {
+	if os.Getenv("FIREEYE_BENCH_PREFILTER") == "off" {
+		engine.SetPrefilterEnabled(false)
+	}
+}
+
 func BenchmarkRealworldDetect(b *testing.B) {
 	engine := newRealworldEngine(b)
+	benchPrefilterOn(b, engine)
 	events := realworldEvents()
 	for name, event := range events {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
+				engine.Detect(event)
+			}
+		})
+	}
+}
+
+// BenchmarkRealworldDetectCold measures full cold evaluations: the
+// positive-result cache is reset outside the timed section before every
+// iteration, so a matching event is never measured as a cache hit
+// (review 三.3).
+func BenchmarkRealworldDetectCold(b *testing.B) {
+	engine := newRealworldEngine(b)
+	benchPrefilterOn(b, engine)
+	events := realworldEvents()
+	for name, event := range events {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				engine.ResetMatchCache()
+				b.StartTimer()
 				engine.Detect(event)
 			}
 		})

@@ -10,7 +10,9 @@ import (
 // unconditionally made every event materialise hundreds of bogus progress
 // entries for differences that belong to unrelated rules.
 func scanRuleMatches(pattern Rule, fieldValue string, sensitivityMode bool) bool {
-	return verifyRange(pattern, fieldValue, sensitivityMode, nil)
+	// ex == nil: scan rules carry no budget instrumentation, so the outcome
+	// is always determined here.
+	return verifyRange(pattern, fieldValue, sensitivityMode, nil) == triTrue
 }
 
 // collectFieldCandidates gathers "free" candidates for one field: exact value
@@ -118,6 +120,12 @@ func aggregateFreeCandidates(entries []rulePriorityPair) map[string]*ruleProgres
 // match anyway.
 func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, primaryFields []string, aggregates map[string]*ruleProgress, ex *matchExecution) {
 	for _, fieldName := range primaryFields {
+		if ex.exhausted() {
+			// Budget covers field processing (review P1-5): remaining
+			// fields stay unevaluated and the run is flagged incomplete.
+			ex.markIncomplete()
+			break
+		}
 		fieldNode, exists := tree.fieldNodes[fieldName]
 		if !exists || len(fieldNode.regexRules) == 0 {
 			continue
@@ -142,6 +150,11 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 			var scan *fieldScan
 			if fp != nil {
 				scan = tm.scanFieldPrefilter(fp, fieldValue)
+				if ex.exhausted() {
+					// The AC scan itself overran the budget: report
+					// honestly incomplete (review P1-5).
+					ex.markIncomplete()
+				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
 				progress, known := aggregates[regexNode.ruleID]
@@ -253,6 +266,13 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 	}
 
 	for _, fieldName := range primaryFields {
+		if ex.exhausted() {
+			// Budget covers field processing too (review P1-5): once the
+			// deadline has passed, remaining fields stay unprocessed and
+			// the run is flagged incomplete.
+			ex.markIncomplete()
+			break
+		}
 		fieldNode, exists := tree.fieldNodes[fieldName]
 		if !exists {
 			continue
@@ -280,6 +300,12 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 			var scan *fieldScan
 			if fp != nil {
 				scan = tm.scanFieldPrefilter(fp, fieldValue)
+				if ex.exhausted() {
+					// The AC scan itself overran the budget (large field or
+					// large automaton): report honestly incomplete instead
+					// of trusting an overrun run.
+					ex.markIncomplete()
+				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
 				if _, done := seen[regexNode.ruleID]; done {
@@ -347,7 +373,7 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 			}
 
 			matchAttemptCount++
-			if candidate.rule.matchEx(event, sensitivityMode, ex) {
+			if candidate.rule.matchEx(event, sensitivityMode, ex) == triTrue {
 				tree.updateHitCount(candidate.ruleID)
 				tree.ruleCache.Store(cacheKey, *candidate.rule)
 				return *candidate.rule, true, matchAttemptCount, ex
@@ -375,7 +401,7 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 			matchAttemptCount--
 			continue
 		}
-		if candidate.rule.matchEx(event, sensitivityMode, ex) {
+		if candidate.rule.matchEx(event, sensitivityMode, ex) == triTrue {
 			tree.updateHitCount(candidate.ruleID)
 			tree.ruleCache.Store(cacheKey, *candidate.rule)
 			return *candidate.rule, true, matchAttemptCount, ex
@@ -469,7 +495,7 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 			attemptedRules--
 			continue
 		}
-		if !candidate.rule.matchEx(event, sensitivityMode, ex) {
+		if candidate.rule.matchEx(event, sensitivityMode, ex) != triTrue {
 			continue
 		}
 		tree.updateHitCount(candidate.ruleID)

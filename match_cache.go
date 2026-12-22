@@ -82,3 +82,12 @@ func (c *matchResultCache) removeOldest() {
 	entry := oldest.Value.(*matchCacheEntry)
 	delete(c.cache, entry.key)
 }
+
+// reset drops every cached positive result. Used by tests and benchmarks
+// for cache-isolated measurement; safe to call concurrently with Get/Store.
+func (c *matchResultCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ll.Init()
+	c.cache = make(map[string]*list.Element)
+}

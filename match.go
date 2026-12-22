@@ -6,16 +6,36 @@ import (
 	"github.com/dlclark/regexp2"
 )
 
-func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
-	return t.matchEx(val, sensitivityMode, nil)
+// triState is the three-valued outcome of one condition (review P0-3). A
+// condition whose regex timed out, was skipped by the budget, or failed with
+// another match error is triUnknown: it must propagate upward unchanged and
+// may never be inverted by Negate or folded into a normal miss.
+type triState int
+
+const (
+	triFalse   triState = iota // determined: condition does not hold
+	triTrue                    // determined: condition holds
+	triUnknown                 // undetermined: regex not decided (timeout/skip/error)
+)
+
+func boolToTri(b bool) triState {
+	if b {
+		return triTrue
+	}
+	return triFalse
 }
 
-// matchEx is match with a phase-3 execution context. ex may be nil (no
-// budget instrumentation); it is only used for observation, never to change
-// match semantics.
-func (t *ThreatRule) matchEx(val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
+func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
+	return t.matchEx(val, sensitivityMode, nil) == triTrue
+}
+
+// matchEx is match with a phase-3 execution context and tri-state outcome.
+// ex may be nil (no budget instrumentation). triUnknown means at least one
+// regex condition of this rule was not decided; the caller must not confirm
+// a match from it (and the execution has already been flagged incomplete).
+func (t *ThreatRule) matchEx(val map[string]string, sensitivityMode bool, ex *matchExecution) triState {
 	if !t.Enabled {
-		return false
+		return triFalse
 	}
 	if len(t.Groups) == 0 {
 		logic := GroupLogicOR
@@ -24,16 +44,23 @@ func (t *ThreatRule) matchEx(val map[string]string, sensitivityMode bool, ex *ma
 		}
 		return matchRuleSet(t.Rules, logic, val, sensitivityMode, ex)
 	}
+	anyUnknown := false
 	for _, group := range t.Groups {
-		if matchRuleSet(group.Rules, group.Logic, val, sensitivityMode, ex) {
-			return true
+		switch matchRuleSet(group.Rules, group.Logic, val, sensitivityMode, ex) {
+		case triTrue:
+			return triTrue
+		case triUnknown:
+			anyUnknown = true
 		}
 	}
-	return false
+	if anyUnknown {
+		return triUnknown
+	}
+	return triFalse
 }
 
 // verifyOK checks one candidate value against one event value.
-func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
+func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) triState {
 	asString := func(v any) (string, bool) {
 		str, ok := v.(string)
 		return str, ok
@@ -42,19 +69,19 @@ func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
 	switch rule.Type {
 	case MatchString:
 		if value, ok := asString(ruleValue); ok && value == data {
-			return true
+			return triTrue
 		}
 	case MatchStartsWith:
 		if value, ok := asString(ruleValue); ok && strings.HasPrefix(data, value) {
-			return true
+			return triTrue
 		}
 	case MatchEndsWith:
 		if value, ok := asString(ruleValue); ok && strings.HasSuffix(data, value) {
-			return true
+			return triTrue
 		}
 	case MatchContains:
 		if value, ok := asString(ruleValue); ok && strings.Contains(data, value) {
-			return true
+			return triTrue
 		}
 	case MatchRegexp:
 		var re *regexp2.Regexp
@@ -62,14 +89,14 @@ func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
 		case string:
 			compiled, err := compileRegexPattern(v)
 			if err != nil {
-				return false
+				return triFalse
 			}
 			re = compiled
 		case *regexp2.Regexp:
 			re = v
 		}
 		if re == nil {
-			return false
+			return triFalse
 		}
 		if ex != nil && (ex.exhausted() || re.MatchTimeout > ex.remaining()) {
 			// Soft-budget clamp: never start a regex whose MatchTimeout
@@ -77,7 +104,7 @@ func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
 			// stays unknown and the result is flagged incomplete.
 			ex.skippedRegexCount++
 			ex.markIncomplete()
-			return false
+			return triUnknown
 		}
 
 		ok, err := re.MatchString(data)
@@ -90,17 +117,14 @@ func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
 				}
 				ex.markIncomplete()
 			}
-			return false
+			return triUnknown
 		}
-
-		if ok {
-			return true
-		}
+		return boolToTri(ok)
 
 	default:
 	}
 
-	return false
+	return triFalse
 }
 
 // containsAll checks whether all substrings appear in a field value.
@@ -118,10 +142,13 @@ func containsAll(fieldValue string, substrings []interface{}) bool {
 	return true
 }
 
-// verifyRange checks field data against all configured rule values.
-func verifyRange(rule Rule, data string, sensitivityMode bool, ex *matchExecution) bool {
+// verifyRange checks field data against all configured rule values. A
+// Negate=true condition inverts only DETERMINED outcomes; an unknown result
+// propagates as triUnknown (review P0-3: a timed-out or budget-skipped regex
+// must never be inverted into a confirmed match).
+func verifyRange(rule Rule, data string, sensitivityMode bool, ex *matchExecution) triState {
 	if sensitivityMode && rule.Sensitivity {
-		return true
+		return triTrue
 	}
 
 	if rule.ValueExtraction {
@@ -129,43 +156,74 @@ func verifyRange(rule Rule, data string, sensitivityMode bool, ex *matchExecutio
 	}
 
 	if rule.Type == MatchContainsAll {
+		// containsAll is a pure substring computation: always determined.
+		// Mirrors the original bool mapping exactly.
 		if containsAll(data, rule.Values) {
-			return !rule.Negate
+			return boolToTri(!rule.Negate)
 		}
-		return rule.Negate
+		return boolToTri(rule.Negate)
 	}
 
+	sawUnknown := false
 	for _, v := range rule.Values {
-		matched := verifyOK(rule, v, data, ex)
-		if matched && !rule.Negate {
-			return true
+		st := verifyOK(rule, v, data, ex)
+		if st == triUnknown {
+			sawUnknown = true
+			continue
 		}
-		if matched && rule.Negate {
-			return false
+		if st == triTrue {
+			// A determined value match: Negate inverts a determined result.
+			if rule.Negate {
+				return triFalse
+			}
+			return triTrue
 		}
 	}
-	return rule.Negate
+	if sawUnknown {
+		return triUnknown
+	}
+	if rule.Negate {
+		return triTrue
+	}
+	return triFalse
 }
 
-func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
+func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string, sensitivityMode bool, ex *matchExecution) triState {
 	if logic == GroupLogicAND {
+		sawUnknown := false
 		for rk, rV := range rules {
-			if !matchField(rk, rV, val, sensitivityMode, ex) {
-				return false
+			st := matchField(rk, rV, val, sensitivityMode, ex)
+			if st == triFalse {
+				// A determined negative fails the AND group.
+				return triFalse
+			}
+			if st == triUnknown {
+				sawUnknown = true
 			}
 		}
-		return true
+		if sawUnknown {
+			return triUnknown
+		}
+		return triTrue
 	}
 
+	sawUnknown := false
 	for rk, rV := range rules {
-		if matchField(rk, rV, val, sensitivityMode, ex) {
-			return true
+		st := matchField(rk, rV, val, sensitivityMode, ex)
+		if st == triTrue {
+			return triTrue
+		}
+		if st == triUnknown {
+			sawUnknown = true
 		}
 	}
-	return false
+	if sawUnknown {
+		return triUnknown
+	}
+	return triFalse
 }
 
-func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
+func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool, ex *matchExecution) triState {
 	eventKeys := strings.Split(rk, "|")
 	if rV.Type == MatchExists {
 		exists := false
@@ -176,19 +234,27 @@ func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool,
 			}
 		}
 		if rV.Negate {
-			return !exists
+			return boolToTri(!exists)
 		}
-		return exists
+		return boolToTri(exists)
 	}
 
+	sawUnknown := false
 	for _, v := range eventKeys {
 		eventValue, ok := val[strings.TrimSpace(v)]
 		if !ok {
 			continue
 		}
-		if ret := verifyRange(rV, eventValue, sensitivityMode, ex); ret {
-			return true
+		st := verifyRange(rV, eventValue, sensitivityMode, ex)
+		if st == triTrue {
+			return triTrue
+		}
+		if st == triUnknown {
+			sawUnknown = true
 		}
 	}
-	return false
+	if sawUnknown {
+		return triUnknown
+	}
+	return triFalse
 }

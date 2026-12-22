@@ -95,9 +95,16 @@ type DetectionResult struct {
 	// (or failed with another match error). An incomplete result must never
 	// be counted as a confirmed miss (phase-3 contract).
 	Incomplete bool `json:"incomplete,omitempty"`
-	// TimeoutCount reports how many regex executions were classified as
-	// match-timeout (single-regex timeout or budget clamp).
+	// TimeoutCount reports regexes that RAN and hit their single-regex
+	// MatchTimeout. Budget skips (regex never started) are reported by
+	// SkippedRegexCount, not here.
 	TimeoutCount int `json:"timeout_count,omitempty"`
+	// SkippedRegexCount reports regex conditions never started because the
+	// global budget could not cover their MatchTimeout.
+	SkippedRegexCount int `json:"skipped_regex_count,omitempty"`
+	// OtherErrorCount reports regex executions that failed with a
+	// non-timeout match error.
+	OtherErrorCount int `json:"other_error_count,omitempty"`
 }
 
 // JSON returns an indented JSON representation of the result.

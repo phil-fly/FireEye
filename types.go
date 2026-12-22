@@ -78,10 +78,14 @@ type MultiDetectionResult struct {
 	AttemptedRules       int              `json:"attempted_rules"`
 	ProcessingTimeMicros int64            `json:"processing_time_us"`
 	// Incomplete/TimeoutCount carry the phase-3 budget status: the run did
-	// not evaluate every applicable regex condition (budget exhausted or a
-	// regex timed out). See DetectionResult.Incomplete.
-	Incomplete   bool `json:"incomplete,omitempty"`
-	TimeoutCount int  `json:"timeout_count,omitempty"`
+	// not evaluate every applicable regex condition. TimeoutCount counts
+	// regexes that RAN and timed out; SkippedRegexCount counts regexes
+	// never started due to the budget; OtherErrorCount counts non-timeout
+	// match errors. See DetectionResult.Incomplete.
+	Incomplete        bool `json:"incomplete,omitempty"`
+	TimeoutCount      int  `json:"timeout_count,omitempty"`
+	SkippedRegexCount int  `json:"skipped_regex_count,omitempty"`
+	OtherErrorCount   int  `json:"other_error_count,omitempty"`
 }
 
 // IndexStats is a read-only snapshot of the engine's match index.
