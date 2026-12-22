@@ -3,6 +3,7 @@ package fireeye
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -10,6 +11,73 @@ import (
 type Engine struct {
 	state *engineState
 	mu    sync.RWMutex
+
+	// AC prefilter (phase-2): the index lives inside the published
+	// engineState snapshot (fieldNode.prefilter, build-time immutable);
+	// only this runtime toggle and the counters are mutable here.
+	prefilterOn atomic.Bool
+	pfMetrics   prefilterMetrics
+
+	// Global budget (phase-3): soft deadline for one Detect/DetectAll call.
+	// 0 (default) disables the budget entirely — behaviour identical to the
+	// phase-2 engine. See resource.go for the contract.
+	budgetNanos atomic.Int64
+}
+
+// SetGlobalBudget bounds one Detect/DetectAll execution with a soft deadline.
+// This is a soft budget: a regex already started may run up to its own
+// MatchTimeout (default 100ms), so the deadline overshoot is bounded, not
+// zero. When the budget runs out, remaining regex conditions stay unknown and
+// the result is flagged Incomplete — it is never reported as a confirmed
+// miss. A value <= 0 disables the budget.
+func (t *Engine) SetGlobalBudget(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	t.budgetNanos.Store(int64(d))
+}
+
+// GlobalBudget returns the currently configured budget (0 = disabled).
+func (t *Engine) GlobalBudget() time.Duration {
+	return time.Duration(t.budgetNanos.Load())
+}
+
+// prefilterMetrics are the phase-2 observation counters (task 4.7). All are
+// monotonic since engine creation and safe for concurrent use.
+type prefilterMetrics struct {
+	acOutputCount        atomic.Int64 // automaton raw output events
+	uniqueLiteralHitCount atomic.Int64 // distinct leaf-presence facts set
+	uniqueCandidateCount atomic.Int64 // regexNodes that must execute after cond eval
+	acExcludedCount      atomic.Int64 // regexNodes skipped by cond=false
+	totalRegexChecks     atomic.Int64 // regexNodes consulted while AC active
+}
+
+// PrefilterStats returns a snapshot of the AC prefilter counters.
+type PrefilterStats struct {
+	ACOutputCount         int64 `json:"ac_output_count"`
+	UniqueLiteralHitCount int64 `json:"unique_literal_hit_count"`
+	UniqueCandidateCount  int64 `json:"unique_candidate_count"`
+	ACExcludedCount       int64 `json:"ac_excluded_count"`
+	TotalRegexChecks      int64 `json:"total_regex_checks"`
+	Enabled               bool  `json:"enabled"`
+}
+
+func (t *Engine) PrefilterStats() PrefilterStats {
+	return PrefilterStats{
+		ACOutputCount:         t.pfMetrics.acOutputCount.Load(),
+		UniqueLiteralHitCount: t.pfMetrics.uniqueLiteralHitCount.Load(),
+		UniqueCandidateCount:  t.pfMetrics.uniqueCandidateCount.Load(),
+		ACExcludedCount:       t.pfMetrics.acExcludedCount.Load(),
+		TotalRegexChecks:      t.pfMetrics.totalRegexChecks.Load(),
+		Enabled:               t.prefilterOn.Load(),
+	}
+}
+
+// SetPrefilterEnabled toggles the AC prefilter at runtime. Disabling it
+// falls back to the original regex path for every fieldNode (used for
+// before/after verification and benchmarks).
+func (t *Engine) SetPrefilterEnabled(enabled bool) {
+	t.prefilterOn.Store(enabled)
 }
 
 type priorityRuleCache struct {
@@ -19,9 +87,11 @@ type priorityRuleCache struct {
 
 // NewEngine creates an empty rule engine.
 func NewEngine() *Engine {
-	return &Engine{
+	e := &Engine{
 		state: newEngineState(nil),
 	}
+	e.prefilterOn.Store(true)
+	return e
 }
 
 // Detect detects one event using value comparison for sensitive fields.
@@ -56,7 +126,7 @@ func (t *Engine) DetectAllDetailed(eventData map[string]string, maxMatches int) 
 // DetectAllDetailedWithOptions is the configurable detailed multi-match API.
 func (t *Engine) DetectAllDetailedWithOptions(eventData map[string]string, opts MultiDetectionOptions) MultiDetectionResult {
 	checkStartTime := time.Now()
-	rules, totalMatches, attemptedRules := t.matchAll(eventData, opts.SensitiveFieldsMatchByPresence, opts.MaxMatches)
+	rules, totalMatches, attemptedRules, ex := t.matchAll(eventData, opts.SensitiveFieldsMatchByPresence, opts.MaxMatches)
 	processingTimeUs := time.Since(checkStartTime).Microseconds()
 
 	result := MultiDetectionResult{
@@ -65,6 +135,8 @@ func (t *Engine) DetectAllDetailedWithOptions(eventData map[string]string, opts 
 		Truncated:            totalMatches > len(rules),
 		AttemptedRules:       attemptedRules,
 		ProcessingTimeMicros: processingTimeUs,
+		Incomplete:           ex.incomplete,
+		TimeoutCount:         int(ex.timeoutRegexCount),
 	}
 	for _, rule := range rules {
 		result.Matches = append(result.Matches, DetectionMatch{
@@ -78,10 +150,12 @@ func (t *Engine) DetectAllDetailedWithOptions(eventData map[string]string, opts 
 func (t *Engine) detect(eventData map[string]string, sensitivityMode bool) (DetectionResult, ThreatRule) {
 	var matchedRule ThreatRule
 	checkStartTime := time.Now()
-	matchedRule, _, matchedRulesCount := t.matchTree(eventData, sensitivityMode)
+	matchedRule, _, matchedRulesCount, ex := t.matchTree(eventData, sensitivityMode)
 	processingTimeUs := time.Since(checkStartTime).Microseconds()
 
 	result := matchedRule.buildDetectionResult(eventData, processingTimeUs, matchedRulesCount)
+	result.Incomplete = ex.incomplete
+	result.TimeoutCount = int(ex.timeoutRegexCount)
 	return result, matchedRule
 }
 

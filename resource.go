@@ -1,0 +1,112 @@
+package fireeye
+
+import (
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/dlclark/regexp2"
+)
+
+// Phase 3: independent resource protection. The budget is orthogonal to
+// detection semantics: every outcome that the budget influences is reported
+// through matchExecution and surfaced on DetectionResult.Incomplete /
+// TimeoutCount, so a budget-truncated run can never be counted as a
+// confirmed miss (task-book 5.4/5.6).
+
+// errBudgetExhausted marks the internal "skip" outcome of a regex condition
+// that was not started because the budget could no longer cover its
+// configured MatchTimeout. It never escapes to callers: at the call sites it
+// only updates the execution counters and flags the result incomplete.
+var errBudgetExhausted = errors.New("detection budget exhausted before regex start")
+
+// matchExecution is the request-local execution context of one
+// matchTree/matchAll call (task-book 5.4). It is created at the matchTree
+// entry, owned by a single request, and never shared across requests.
+type matchExecution struct {
+	// deadline is computed from the monotonic clock (time.Now bases its
+	// wall reading on the monotonic clock in Go, so time.Since/time.Until
+	// are immune to wall-clock adjustments).
+	deadline time.Time
+	budgeted bool
+
+	completedRegexCount int64 // regex executions that ran to completion (match or no-match)
+	skippedRegexCount   int64 // regex conditions not started because the budget could not cover their MatchTimeout
+	timeoutRegexCount   int64 // regex executions classified as match-timeout (single-regex timeout)
+	otherErrorCount     int64 // regex executions that failed with a non-timeout error
+
+	incomplete bool // true when any regex condition ended unknown
+}
+
+func newMatchExecution(budget time.Duration) *matchExecution {
+	if budget <= 0 {
+		return &matchExecution{}
+	}
+	return &matchExecution{budgeted: true, deadline: time.Now().Add(budget)}
+}
+
+// remaining returns the remaining budget; MaxInt64 when unbudgeted.
+func (ex *matchExecution) remaining() time.Duration {
+	if !ex.budgeted {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Until(ex.deadline)
+}
+
+// exhausted reports whether the deadline has passed.
+func (ex *matchExecution) exhausted() bool {
+	return ex.budgeted && !ex.deadline.IsZero() && time.Now().After(ex.deadline)
+}
+
+func (ex *matchExecution) markIncomplete() {
+	if ex != nil {
+		ex.incomplete = true
+	}
+}
+
+// isMatchTimeoutError classifies a regexp2 match error. regexp2 v1.11.4
+// returns an untyped fmt.Errorf("match timeout after ...") (there is no
+// exported sentinel), so the classification pins the message prefix and is
+// regression-tested against the real runner.
+func isMatchTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.HasPrefix(err.Error(), "match timeout after ")
+}
+
+// matchRegexBudgeted executes one regex condition under the budget.
+//
+// Soft-budget contract (task-book 5.1/5.2): a regex whose own MatchTimeout
+// exceeds the remaining budget is never started; the condition stays unknown
+// (skippedRegexCount++ and the result is marked incomplete). Therefore every
+// regex that does start has MatchTimeout <= remaining-at-start, which bounds
+// the total deadline overshoot by the MatchTimeout of the last started regex
+// (100ms with the engine's default configuration). Shared regexp2 instances
+// are never mutated (task-book 5.3): their runner cache makes copying unsafe,
+// so no per-call timeout clamping is attempted.
+func (tm *Engine) matchRegexBudgeted(ex *matchExecution, re *regexp2.Regexp, value string) (bool, error) {
+	if ex != nil {
+		if ex.exhausted() || re.MatchTimeout > ex.remaining() {
+			ex.skippedRegexCount++
+			ex.markIncomplete()
+			return false, errBudgetExhausted
+		}
+	}
+	matched, err := re.MatchString(value)
+	if ex != nil {
+		if err != nil {
+			if isMatchTimeoutError(err) {
+				ex.timeoutRegexCount++
+				ex.markIncomplete()
+			} else {
+				ex.otherErrorCount++
+				ex.markIncomplete()
+			}
+			return matched, err
+		}
+		ex.completedRegexCount++
+	}
+	return matched, nil
+}

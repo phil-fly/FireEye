@@ -1,0 +1,298 @@
+// Package acextract implements the phase-1 lossless literal prefilter
+// analysis for FireEye: a conservative necessary-condition extractor over
+// regexp2 (v1.11.4, vendored syntax parser) parse trees, expressed as a
+// boolean AST with TRUE semantics, plus differential-test support.
+//
+// Safety contract (phase-1 static proof):
+//
+//	Match(regex, input) == true  =>  Evaluate(AST(regex), input) == true
+//
+// Only Evaluate(AST, input) == false may skip the original regex. The AST is
+// allowed to be strictly weaker than the regex's necessary condition (it may
+// relax); it must never be stricter. Every relaxation is recorded.
+package acextract
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// BoolOp is the operator of a boolean AST node.
+type BoolOp int
+
+const (
+	OpTrue    BoolOp = iota // no usable constraint; always satisfied
+	OpLiteral               // leaf: literal substring must appear in the input
+	OpAnd                   // all children must hold
+	OpOr                    // at least one child must hold
+)
+
+// BoolExpr is the necessary-condition expression for one regex. TRUE nodes
+// are first-class: a branch with no safely extractable literal constraint
+// contributes TRUE (never FALSE). Node/depth limits are enforced by the
+// extractor; exceeding them aborts extraction (whole-regex fallback), never
+// relaxes the safety judgement.
+//
+// A literal leaf with Folded=true carries the rune-wise unicode.ToLower of
+// the original pattern literal and must be evaluated against the rune-wise
+// lowered input. This mirrors regexp2 exactly: under RegexOptions.IgnoreCase
+// the parser lower-cases pattern runes character by character (parser.go
+// "To Lower character by character") and the runner lower-cases input runes
+// with unicode.ToLower before comparing (runner.go runematch). Matching the
+// original literal therefore implies the lowered input contains the lowered
+// literal — a byte-substring test on both sides stays sound, with no
+// restriction to ASCII.
+type BoolExpr struct {
+	Op     BoolOp
+	Lit    []rune     // OpLiteral only; for Folded leaves already lowered
+	Folded bool       // OpLiteral only: eval against lowered input/output
+	Kids   []*BoolExpr // OpAnd / OpOr only
+}
+
+// True is the singleton TRUE expression.
+func True() *BoolExpr { return &BoolExpr{Op: OpTrue} }
+
+// Literal builds a case-sensitive literal leaf.
+func Literal(s []rune) *BoolExpr { return &BoolExpr{Op: OpLiteral, Lit: s} }
+
+// FoldLiteral builds an IgnoreCase literal leaf: s must already be the
+// rune-wise unicode.ToLower of the original pattern text (see FoldRunes).
+func FoldLiteral(s []rune) *BoolExpr { return &BoolExpr{Op: OpLiteral, Lit: s, Folded: true} }
+
+// FoldRunes lowers a rune sequence the same way regexp2 does under
+// IgnoreCase: character by character with unicode.ToLower (never ToLower on
+// the whole string, which could alter surrogate pairing).
+func FoldRunes(runes []rune) []rune {
+	out := make([]rune, len(runes))
+	for i, r := range runes {
+		out[i] = unicode.ToLower(r)
+	}
+	return out
+}
+
+// LowerInput lowers an input string rune-wise for Folded-leaf evaluation.
+func LowerInput(input string) string {
+	if isAllASCII(input) {
+		// Fast path: ASCII lowering is byte-wise and cannot change length.
+		b := []byte(input)
+		for i, c := range b {
+			if c >= 'A' && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+		}
+		return string(b)
+	}
+	runes := []rune(input)
+	return string(FoldRunes(runes))
+}
+
+func isAllASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// And / Or build interior nodes; nil children are dropped.
+func And(kids ...*BoolExpr) *BoolExpr { return combine(OpAnd, kids) }
+func Or(kids ...*BoolExpr) *BoolExpr  { return combine(OpOr, kids) }
+
+func combine(op BoolOp, kids []*BoolExpr) *BoolExpr {
+	out := kids[:0:0]
+	for _, k := range kids {
+		if k != nil {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		return True()
+	}
+	if len(out) == 1 {
+		return out[0]
+	}
+	return &BoolExpr{Op: op, Kids: out}
+}
+
+// Simplify applies the TRUE-algebra rewrite rules:
+//
+//	OR(..., TRUE, ...)  -> TRUE          (regex cannot be excluded by literals)
+//	AND(..., TRUE, ...) -> AND(remaining) (TRUE branch adds nothing)
+//	n-ary with 1 kid    -> that kid
+//	empty AND/OR        -> TRUE
+//
+// It also merges identical literal leaves. Simplify never turns a satisfied
+// constraint into an unsatisfied one, preserving the implication contract.
+func Simplify(e *BoolExpr) *BoolExpr {
+	if e == nil {
+		return True()
+	}
+	switch e.Op {
+	case OpTrue, OpLiteral:
+		return e
+	case OpAnd, OpOr:
+		kids := make([]*BoolExpr, 0, len(e.Kids))
+		for _, k := range e.Kids {
+			s := Simplify(k)
+			if s.Op == OpTrue {
+				if e.Op == OpOr {
+					return True()
+				}
+				continue // AND: TRUE kid drops out
+			}
+			if s.Op == e.Op {
+				// flatten nested same-op nodes
+				kids = append(kids, s.Kids...)
+			} else {
+				kids = append(kids, s)
+			}
+		}
+		if len(kids) == 0 {
+			return True()
+		}
+		if e.Op == OpAnd {
+			// dedupe identical literals (folded flag is part of identity)
+			seen := map[string]bool{}
+			uniq := kids[:0]
+			for _, k := range kids {
+				key := string(k.Lit)
+				if k.Folded {
+					key = "\x00fold:" + key
+				}
+				if k.Op == OpLiteral && seen[key] {
+					continue
+				}
+				if k.Op == OpLiteral {
+					seen[key] = true
+				}
+				uniq = append(uniq, k)
+			}
+			kids = uniq
+		}
+		if len(kids) == 1 {
+			return kids[0]
+		}
+		return &BoolExpr{Op: e.Op, Kids: kids}
+	default:
+		return e
+	}
+}
+
+// CountNodes returns the node count of the (already simplified) expression.
+func CountNodes(e *BoolExpr) int {
+	if e == nil {
+		return 1
+	}
+	n := 1
+	for _, k := range e.Kids {
+		n += CountNodes(k)
+	}
+	return n
+}
+
+// Depth returns the maximum nesting depth.
+func Depth(e *BoolExpr) int {
+	if e == nil || len(e.Kids) == 0 {
+		return 1
+	}
+	d := 0
+	for _, k := range e.Kids {
+		if kd := Depth(k); kd > d {
+			d = kd
+		}
+	}
+	return d + 1
+}
+
+// Evaluate checks the necessary condition against an input. The result is
+// only meaningful as a "may skip the regex" signal when it returns false.
+//
+// UTF-8 gate: literal leaves are matched as byte substrings. The regexp2
+// engine matches runes, and invalid UTF-8 bytes decode to U+FFFD, so on
+// invalid-UTF-8 input a byte-substring test is NOT sound (e.g. input
+// string([]byte{0xff}) decodes to U+FFFD and can match a \uFFFD literal while
+// the EF BF BD byte sequence is absent). Therefore any literal evaluation on
+// invalid-UTF-8 input returns TRUE (cannot prove absence). This is the
+// runtime-admission contract encoded at evaluation level; the phase-2 AC
+// scanner must apply the same gate before scanning.
+func Evaluate(e *BoolExpr, input string) bool {
+	if e == nil {
+		return true
+	}
+	switch e.Op {
+	case OpTrue:
+		return true
+	case OpLiteral:
+		if !utf8.ValidString(input) {
+			return true
+		}
+		if e.Folded {
+			return strings.Contains(LowerInput(input), string(e.Lit))
+		}
+		return strings.Contains(input, string(e.Lit))
+	case OpAnd:
+		for _, k := range e.Kids {
+			if !Evaluate(k, input) {
+				return false
+			}
+		}
+		return true
+	case OpOr:
+		for _, k := range e.Kids {
+			if Evaluate(k, input) {
+				return true
+			}
+		}
+		return false
+	default:
+		// Unknown operator: fail open (never exclude).
+		return true
+	}
+}
+
+// Leaf is one literal constraint leaf with its scan mode.
+type Leaf struct {
+	Text   string // pattern text; for Folded leaves already lowered
+	Folded bool   // evaluate against rune-wise lowered input
+}
+
+// Leaves collects the literal leaves of the expression (deduplicated).
+func Leaves(e *BoolExpr) []Leaf {
+	seen := map[string]bool{}
+	var out []Leaf
+	var walk func(*BoolExpr)
+	walk = func(x *BoolExpr) {
+		if x == nil {
+			return
+		}
+		switch x.Op {
+		case OpLiteral:
+			key := string(x.Lit)
+			if x.Folded {
+				key = "\x00fold:" + key
+			}
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, Leaf{Text: string(x.Lit), Folded: x.Folded})
+			}
+		case OpAnd, OpOr:
+			for _, k := range x.Kids {
+				walk(k)
+			}
+		}
+	}
+	walk(e)
+	return out
+}
+
+// Literals collects the leaf texts (deduplicated), for reporting.
+func Literals(e *BoolExpr) []string {
+	leaves := Leaves(e)
+	out := make([]string, 0, len(leaves))
+	for _, l := range leaves {
+		out = append(out, l.Text)
+	}
+	return out
+}

@@ -98,7 +98,7 @@ rules:
 `)
 
 	engine := newLoadedEngine(t, dir)
-	rule, hit, attempts := engine.matchTree(map[string]string{"Path": "/foo/admin/panel"}, false)
+	rule, hit, attempts, _ := engine.matchTree(map[string]string{"Path": "/foo/admin/panel"}, false)
 	if !hit {
 		t.Fatalf("FAILED: expected contains rule to hit")
 	}
@@ -128,7 +128,7 @@ rules:
 `)
 
 	engine := newLoadedEngine(t, dir)
-	rule, hit, _ := engine.matchTree(map[string]string{"Path": "/admin/123"}, false)
+	rule, hit, _, _ := engine.matchTree(map[string]string{"Path": "/admin/123"}, false)
 	if !hit {
 		t.Fatalf("FAILED: expected regexp rule to hit")
 	}
@@ -163,7 +163,7 @@ rules:
 `)
 
 	engine := newLoadedEngine(t, dir)
-	rule, hit, _ := engine.matchTree(map[string]string{"Path": "/admin/456"}, false)
+	rule, hit, _, _ := engine.matchTree(map[string]string{"Path": "/admin/456"}, false)
 	if !hit {
 		t.Fatalf("FAILED: expected global regex ref rule to hit")
 	}
@@ -198,7 +198,7 @@ rules:
 `)
 
 	engine := newLoadedEngine(t, dir)
-	if _, hit, _ := engine.matchTree(map[string]string{"Path": "/admin/321"}, false); !hit {
+	if _, hit, _, _ := engine.matchTree(map[string]string{"Path": "/admin/321"}, false); !hit {
 		t.Fatalf("FAILED: expected pre-reload rule to match")
 	}
 
@@ -216,10 +216,10 @@ rule_templates:
 		t.Fatalf("FAILED: ReplaceRules: %v", err)
 	}
 
-	if _, hit, _ := engine.matchTree(map[string]string{"Path": "/admin/321"}, false); hit {
+	if _, hit, _, _ := engine.matchTree(map[string]string{"Path": "/admin/321"}, false); hit {
 		t.Fatalf("FAILED: expected old global pattern to stop matching after reload")
 	}
-	rule, hit, _ := engine.matchTree(map[string]string{"Path": "/console/321"}, false)
+	rule, hit, _, _ := engine.matchTree(map[string]string{"Path": "/console/321"}, false)
 	if !hit || rule.ID != "reload-global-ref" {
 		t.Fatalf("FAILED: expected reloaded global pattern to match, hit=%v id=%q", hit, rule.ID)
 	}
@@ -260,7 +260,7 @@ func TestLoadRulesSupportsRulePackageFiles(t *testing.T) {
 		"/one": "package-one",
 		"/two": "package-two",
 	} {
-		rule, hit, _ := engine.matchTree(map[string]string{"Path": path}, false)
+		rule, hit, _, _ := engine.matchTree(map[string]string{"Path": path}, false)
 		if !hit || rule.ID != wantID {
 			t.Fatalf("FAILED: expected package rule %s to match %s, hit=%v id=%q", wantID, path, hit, rule.ID)
 		}
@@ -303,12 +303,12 @@ rules:
 	engine := newLoadedEngine(t, dir)
 	event := map[string]string{"Path": "/not-match"}
 
-	rule, hit, _ := engine.matchTree(event, true)
+	rule, hit, _, _ := engine.matchTree(event, true)
 	if !hit || rule.ID != "sensitivity-cache" {
 		t.Fatalf("FAILED: expected sensitivity=true path to hit, hit=%v id=%q", hit, rule.ID)
 	}
 
-	rule, hit, _ = engine.matchTree(event, false)
+	rule, hit, _, _ = engine.matchTree(event, false)
 	if hit {
 		t.Fatalf("FAILED: expected sensitivity=false path not to reuse cached sensitivity hit, got id=%q", rule.ID)
 	}
@@ -338,7 +338,7 @@ rules:
 
 	for i := 0; i < defaultMatchResultCacheSize+128; i++ {
 		event := map[string]string{"CustomField": fmt.Sprintf("token-%d", i)}
-		rule, hit, _ := engine.matchTree(event, false)
+		rule, hit, _, _ := engine.matchTree(event, false)
 		if !hit || rule.ID != "bounded-cache" {
 			t.Fatalf("FAILED: expected bounded cache rule to hit for event %d, hit=%v id=%q", i, hit, rule.ID)
 		}
@@ -493,7 +493,7 @@ func TestLoadFromProviderSupportsCallerManagedBundle(t *testing.T) {
 		t.Fatalf("FAILED: LoadFromProvider: %v", err)
 	}
 
-	rule, hit, _ := engine.matchTree(map[string]string{"Path": "/console/321"}, false)
+	rule, hit, _, _ := engine.matchTree(map[string]string{"Path": "/console/321"}, false)
 	if !hit || rule.ID != "provider-managed-rule" {
 		t.Fatalf("FAILED: expected provider-managed rule to match, hit=%v id=%q", hit, rule.ID)
 	}
@@ -529,7 +529,7 @@ func TestUpsertRuleUsesCurrentGlobalConfigAndRebuildsTree(t *testing.T) {
 		t.Fatalf("FAILED: UpsertRule: %v", err)
 	}
 
-	rule, hit, _ := engine.matchTree(map[string]string{"Path": "/portal/789"}, false)
+	rule, hit, _, _ := engine.matchTree(map[string]string{"Path": "/portal/789"}, false)
 	if !hit || rule.ID != "upsert-managed-rule" {
 		t.Fatalf("FAILED: expected upserted rule to match, hit=%v id=%q", hit, rule.ID)
 	}
@@ -558,7 +558,7 @@ func TestRemoveRuleDeletesLiveRuleAndRebuildsTree(t *testing.T) {
 	if !engine.RemoveRule("remove-managed-rule") {
 		t.Fatalf("FAILED: expected RemoveRule to delete existing rule")
 	}
-	if _, hit, _ := engine.matchTree(map[string]string{"Path": "/remove-me"}, false); hit {
+	if _, hit, _, _ := engine.matchTree(map[string]string{"Path": "/remove-me"}, false); hit {
 		t.Fatalf("FAILED: expected removed rule to stop matching")
 	}
 	t.Log("PASSED: RemoveRule updates the live rule set and rule tree")

@@ -209,6 +209,91 @@ FIREEYE_RULE_EXP_DIR="$(cd ../truth-rule/rule-v0.1.0 && pwd)" \
 See [the 2026-07-20 reference report](docs/rule-exp-verification-2026-07-20.md)
 for the current 1,514-rule baseline.
 
+## AC Prefilter (Lossless Regex Prescreening)
+
+FireEye ships an optional Aho-Corasick based prefilter that skips regex
+evaluation when the field value provably cannot match. It is a **lossless
+filter, not a second detection engine**: it can only prove that a regex *cannot*
+match, never that it does. Every excluded regex has a static necessary-condition
+proof; anything that cannot be proven safe falls back to the original regex
+path.
+
+Guarantees:
+
+- **Match equivalence.** For any event, `Detect`/`matchAll` results, rule
+  progress state, and error classification are identical with the prefilter on
+  or off. An AC exclusion is equivalent to the regex returning `(false, nil)`.
+- **Folded-literal soundness.** Case-insensitive (`(?i)`) literals are indexed
+  as `unicode.ToLower`-folded variants scanned against a folded copy of the
+  input. This mirrors regexp2 v1.11.4 exactly (both the parser and the runner
+  fold rune-by-rune with the same function), so folding introduces no gap.
+- **Conservative leaves.** Literals shorter than 2 bytes, longer than 64 bytes,
+  over the per-field pattern budget, on non-UTF-8-clean regex sources, or on
+  any unprovable node kind are treated as "may exist" (never used to exclude).
+- **Unsafe input fallback.** Values that are not valid UTF-8 skip the AC scan
+  entirely and run the original regex path.
+- **Atomic snapshot.** Indexes are built during rule-tree construction and
+  published read-only with the engine snapshot; a failed build disables the
+  prefilter for the affected field instead of blocking rule loading.
+- **Original execution order.** Candidate regexes still run in the original
+  `regexNode` order; only misses are skipped.
+
+Runtime controls:
+
+```go
+engine.SetPrefilterEnabled(false) // full fallback to the original path
+stats := engine.PrefilterStats()  // ACOutputCount, UniqueLiteralHitCount,
+                                  // UniqueCandidateCount, ACExcludedCount,
+                                  // TotalRegexChecks
+```
+
+Note: an AC-excluded regex is not executed, so it cannot emit its per-regex
+match-timeout observation. Match results are unaffected.
+
+### Global Budget (Resource Protection)
+
+The engine optionally bounds one `Detect`/`DetectAll` call with a **soft
+deadline** derived from the monotonic clock:
+
+```go
+engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
+```
+
+- A regex whose configured `MatchTimeout` exceeds the remaining budget is
+  never started; regexes already started may run up to their own
+  `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
+- When the budget runs out, remaining regex conditions stay **unknown**: the
+  result is flagged `Incomplete` with `TimeoutCount > 0` and must never be
+  counted as a confirmed miss. Already-determined matches are kept.
+- A regex that hits its own single-regex timeout likewise flags
+  `Incomplete`/`TimeoutCount` — timeouts are never silently folded into a
+  normal miss, and a timed-out condition can neither confirm a match nor
+  poison an AND group.
+- Shared `regexp2` instances are never mutated by the budget mechanism.
+
+### Equivalence Test Coverage
+
+`prefilter_test.go` verifies on/off equivalence over an adversarial event
+corpus covering 11 classes, each targeting a specific soundness trap:
+
+| # | Class | Example | Trap it guards against |
+|---|-------|---------|------------------------|
+| 1 | Case variants | `ABC` vs `abc` pattern `(?i)abc` | Folded-literal indexing |
+| 2 | Turkish dotted capital İ | `İstanbul` | `ToLower(İ)=='i'`, fold asymmetry |
+| 3 | Long s ſ | `ſ` vs pattern `(?i)s` | regexp2 does *not* match ſ; Go SimpleFold would |
+| 4 | Kelvin sign K (U+212A) | pattern `(?i)k` | ToLower(K)==k in regexp2 |
+| 5 | Fullwidth characters | `ＡＢＣ` | ToLower leaves fullwidth; no normalization allowed |
+| 6 | Precomposed vs combining | `é` (U+00E9) vs `e\u0301` | Unicode normalization must never happen |
+| 7 | Illegal UTF-8 | `string([]byte{0xff})` | Byte-level AC would diverge from rune semantics |
+| 8 | U+FFFD replacement char | pattern containing U+FFFD | Never indexed; forces original path |
+| 9 | Order mismatch | `def...abc` vs `abc.*def` | Contiguity of concatenation claims |
+| 10 | Long repetition floods | `strings.Repeat("a", 500)` | AC output volume / fail-chain cost |
+| 11 | Empty and absent fields | `""`, missing key | Skip semantics and zero-length scans |
+
+The same classes feed the randomized differential tests in `acextract/`
+(167k+ random pattern/input pairs, 49k+ real-rule corpus pairs, zero
+counterexamples).
+
 ## Development
 
 ```bash

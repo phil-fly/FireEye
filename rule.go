@@ -90,6 +90,14 @@ type DetectionResult struct {
 	ExtractedFields      map[string]string `json:"extracted_fields,omitempty"`
 	ProcessingTimeMicros int64             `json:"processing_time_us"`
 	AttemptedRules       int               `json:"attempted_rules"`
+	// Incomplete reports that not every applicable regex condition was
+	// evaluated: the global budget ran out or a regex execution timed out
+	// (or failed with another match error). An incomplete result must never
+	// be counted as a confirmed miss (phase-3 contract).
+	Incomplete bool `json:"incomplete,omitempty"`
+	// TimeoutCount reports how many regex executions were classified as
+	// match-timeout (single-regex timeout or budget clamp).
+	TimeoutCount int `json:"timeout_count,omitempty"`
 }
 
 // JSON returns an indented JSON representation of the result.

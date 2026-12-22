@@ -1,0 +1,434 @@
+package fireeye
+
+import (
+	"unicode/utf8"
+
+	"github.com/phil-fly/FireEye/acextract"
+)
+
+// prefilter.go implements the phase-2 lossless Aho-Corasick regex prefilter.
+//
+// Safety contract (inherited from the phase-1 proof, acextract):
+//
+//	Match(regex, input) == true  =>  the regex's literal condition holds
+//
+// The AC automaton only ever produces presence facts for literal leaves; a
+// regexNode is skipped ONLY when its condition evaluates false on those
+// facts, which the phase-1 static proof plus the differential suite
+// (167k+ random / 3.6k+ real-corpus checks, 0 counterexamples) establish as
+// sound. Everything not provable takes the original regex path:
+//
+//   - unextractable regex (fallback)          -> always execute
+//   - literal leaf dropped from the index      -> treated as PRESENT
+//     (too long, over budget, ...) — AND drops it, OR turns TRUE
+//   - invalid-UTF-8 input                      -> no AC scan, execute all
+//   - AC build failure                         -> fieldNode prefilter off
+//
+// State semantics (task 4.5): an AC-miss is equivalent to the original regex
+// returning (false, nil). The matcher code keeps its original branches, so
+// groupProgress (seen/required/guaranteed/failed/counted) updates are
+// byte-identical to a real non-match.
+//
+// Snapshot semantics (task 4.8): the AC index is built inside
+// buildRuleTree before the engineState snapshot is published, is never
+// mutated afterwards, and every request reads one snapshot (stateSnapshot).
+// There is no separate publication step to get wrong.
+
+const (
+	// prefilterMinPatternLen keeps 1-byte patterns (e.g. "/") out of the
+	// automaton: their leaf is treated as always-present instead.
+	prefilterMinPatternLen = 2
+	// prefilterMaxPatternLen bounds single-pattern cost; longer literals
+	// still work via the always-present fallback.
+	prefilterMaxPatternLen = 64
+	// prefilterMaxPatterns caps automaton size per fieldNode; leaves added
+	// after the cap are treated as always-present.
+	prefilterMaxPatterns = 4096
+)
+
+// preCond is the compiled necessary-condition tree over leaf indices.
+// A cond with op=OpTrue always passes (regex must execute).
+type preCond struct {
+	op   acextract.BoolOp
+	leaf int32 // OpLiteral only: index into fieldScan.present
+	kids []preCond
+}
+
+func condTrue() preCond { return preCond{op: acextract.OpTrue, leaf: -1} }
+
+// compilePreCond lowers an AST to leaf IDs under the "unindexed literal is
+// TRUE" rule: AND drops unusable leaves, OR with any unusable/TRUE branch
+// becomes TRUE (blocker item 3). This mirrors acextract.Simplify exactly.
+func compilePreCond(e *acextract.BoolExpr, leafID map[string]int32) preCond {
+	if e == nil {
+		return condTrue()
+	}
+	switch e.Op {
+	case acextract.OpTrue:
+		return condTrue()
+	case acextract.OpLiteral:
+		key := leafKey(e)
+		if id, ok := leafID[key]; ok {
+			return preCond{op: acextract.OpLiteral, leaf: id}
+		}
+		// unindexed leaf: present-by-default
+		return condTrue()
+	case acextract.OpAnd:
+		kids := make([]preCond, 0, len(e.Kids))
+		for _, k := range e.Kids {
+			c := compilePreCond(k, leafID)
+			if c.op == acextract.OpTrue {
+				continue
+			}
+			if c.op == acextract.OpAnd {
+				kids = append(kids, c.kids...)
+			} else {
+				kids = append(kids, c)
+			}
+		}
+		if len(kids) == 0 {
+			return condTrue()
+		}
+		if len(kids) == 1 {
+			return kids[0]
+		}
+		return preCond{op: acextract.OpAnd, leaf: -1, kids: kids}
+	case acextract.OpOr:
+		kids := make([]preCond, 0, len(e.Kids))
+		for _, k := range e.Kids {
+			c := compilePreCond(k, leafID)
+			if c.op == acextract.OpTrue {
+				// this branch cannot be excluded by literals
+				return condTrue()
+			}
+			if c.op == acextract.OpOr {
+				kids = append(kids, c.kids...)
+			} else {
+				kids = append(kids, c)
+			}
+		}
+		if len(kids) == 0 {
+			return condTrue()
+		}
+		if len(kids) == 1 {
+			return kids[0]
+		}
+		return preCond{op: acextract.OpOr, leaf: -1, kids: kids}
+	default:
+		return condTrue()
+	}
+}
+
+func leafKey(e *acextract.BoolExpr) string {
+	key := string(e.Lit)
+	if e.Folded {
+		key = "\x00fold:" + key
+	}
+	return key
+}
+
+// evalPreCond evaluates a compiled condition against per-request presence
+// facts. FALSE is the only exclusion signal.
+func evalPreCond(c *preCond, present []bool) bool {
+	switch c.op {
+	case acextract.OpTrue:
+		return true
+	case acextract.OpLiteral:
+		return present[c.leaf]
+	case acextract.OpAnd:
+		for i := range c.kids {
+			if !evalPreCond(&c.kids[i], present) {
+				return false
+			}
+		}
+		return true
+	case acextract.OpOr:
+		for i := range c.kids {
+			if evalPreCond(&c.kids[i], present) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// acAutomaton is a byte-level Aho-Corasick automaton over the indexed
+// patterns. Patterns are deduplicated by content at build time.
+type acAutomaton struct {
+	trans  []map[byte]int32
+	fail   []int32
+	out    [][]int32 // pattern IDs per state
+	minLen int
+}
+
+func newACA(patterns [][]byte) *acAutomaton {
+	a := &acAutomaton{
+		trans:  []map[byte]int32{{}},
+		fail:   []int32{0},
+		out:    [][]int32{nil},
+		minLen: int(^uint(0) >> 1), // MaxInt
+	}
+	seen := make(map[string]bool, len(patterns))
+	for _, p := range patterns {
+		if len(p) == 0 || seen[string(p)] {
+			continue
+		}
+		seen[string(p)] = true
+		if len(p) < a.minLen {
+			a.minLen = len(p)
+		}
+		cur := int32(0)
+		for _, b := range p {
+			next, ok := a.trans[cur][b]
+			if !ok {
+				next = int32(len(a.trans))
+				a.trans = append(a.trans, map[byte]int32{})
+				a.fail = append(a.fail, 0)
+				a.out = append(a.out, nil)
+				a.trans[cur][b] = next
+			}
+			cur = next
+		}
+		a.out[cur] = append(a.out[cur], int32(len(seen))-1) // patternID by insertion order
+	}
+	if a.minLen == int(^uint(0)>>1) {
+		a.minLen = 0
+	}
+	// BFS failure links; merge output chaining happens during scan by
+	// walking the fail chain.
+	queue := make([]int32, 0, len(a.trans))
+	for _, s := range a.trans[0] {
+		a.fail[s] = 0
+		queue = append(queue, s)
+	}
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		for b, next := range a.trans[cur] {
+			f := a.fail[cur]
+			for {
+				if nf, ok := a.trans[f][byte(b)]; ok {
+					a.fail[next] = nf
+					break
+				}
+				if f == 0 {
+					a.fail[next] = 0
+					break
+				}
+				f = a.fail[f]
+			}
+			queue = append(queue, next)
+		}
+	}
+	return a
+}
+
+// scan feeds data through the automaton. onPattern is invoked for every
+// (position, pattern) hit — the raw output count. It must not allocate.
+// Returns the raw output event count.
+func (a *acAutomaton) scan(data []byte, onPattern func(patternID int32)) int64 {
+	var outputs int64
+	cur := int32(0)
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		for {
+			next, ok := a.trans[cur][b]
+			if ok {
+				cur = next
+				break
+			}
+			if cur == 0 {
+				break
+			}
+			cur = a.fail[cur]
+		}
+		for s := cur; s != 0; s = a.fail[s] {
+			if pats := a.out[s]; len(pats) > 0 {
+				for _, id := range pats {
+					onPattern(id)
+					outputs++
+				}
+			}
+		}
+	}
+	return outputs
+}
+
+// fieldPrefilter is the per-fieldNode AC index. Built inside buildRuleTree,
+// immutable once the engineState snapshot is published.
+type fieldPrefilter struct {
+	sensitive     *acAutomaton // patterns tested against the raw value bytes
+	folded        *acAutomaton // patterns tested against rune-wise lowered bytes
+	sensPatLeaves [][]int32    // patternID -> leaf IDs
+	foldPatLeaves [][]int32
+	leafCount     int
+	conds         []*preCond // per fieldNode.regexRules index; nil = always execute
+}
+
+// buildFieldPrefilter extracts literal conditions for every regex rule of
+// the fieldNode and compiles the AC index. Failure of any part degrades
+// conservatively: regexes whose extraction falls back keep conds[i]=nil
+// (always execute); a broken automaton disables the whole fieldNode.
+func buildFieldPrefilter(rules []*regexNode, extractCache map[string]acextract.Result) *fieldPrefilter {
+	if len(rules) == 0 {
+		return nil
+	}
+	fp := &fieldPrefilter{
+		leafCount: 0,
+	}
+	leafID := make(map[string]int32)
+	var sensPatterns [][]byte
+	var foldPatterns [][]byte
+	condCount := 0
+
+	for _, rule := range rules {
+		if rule.pattern == "" {
+			fp.conds = append(fp.conds, nil)
+			continue
+		}
+		res, cached := extractCache[rule.pattern]
+		if !cached {
+			res = acextract.Extract(rule.pattern)
+			extractCache[rule.pattern] = res
+		}
+		if res.Fallback != acextract.FallbackNone || res.AST == nil {
+			fp.conds = append(fp.conds, nil)
+			continue
+		}
+		// index leaves
+		for _, leaf := range res.Leaves {
+			key := leaf.Text
+			if leaf.Folded {
+				key = "\x00fold:" + key
+			}
+			if _, exists := leafID[key]; exists {
+				continue
+			}
+			if len(leafID) >= prefilterMaxPatterns {
+				break // remaining leaves stay unindexed (TRUE)
+			}
+			pat := []byte(leaf.Text)
+			if len(pat) < prefilterMinPatternLen || len(pat) > prefilterMaxPatternLen {
+				continue // leaf stays unindexed (TRUE), not an error
+			}
+			id := int32(fp.leafCount)
+			fp.leafCount++
+			leafID[key] = id
+			if leaf.Folded {
+				foldPatterns = append(foldPatterns, pat)
+				fp.foldPatLeaves = append(fp.foldPatLeaves, []int32{id})
+			} else {
+				sensPatterns = append(sensPatterns, pat)
+				fp.sensPatLeaves = append(fp.sensPatLeaves, []int32{id})
+			}
+		}
+		cond := compilePreCond(res.AST, leafID)
+		if cond.op == acextract.OpTrue {
+			fp.conds = append(fp.conds, nil) // no constraint: always execute
+		} else {
+			c := cond
+			fp.conds = append(fp.conds, &c)
+			condCount++
+		}
+	}
+	if condCount == 0 {
+		return nil // nothing to prefilter on this fieldNode
+	}
+	if fp.leafCount == 0 {
+		return nil // no usable patterns (all too short/long)
+	}
+	if len(sensPatterns) > 0 {
+		fp.sensitive = newACA(sensPatterns)
+	}
+	if len(foldPatterns) > 0 {
+		fp.folded = newACA(foldPatterns)
+	}
+	if fp.sensitive == nil && fp.folded == nil {
+		return nil // AC build failure: fieldNode falls back to full execution
+	}
+	return fp
+}
+
+// fieldScan holds the per-request presence facts for one (fieldNode,
+// fieldValue) pair. It is request-local state and never shared.
+type fieldScan struct {
+	present []bool
+}
+
+// scanFieldPrefilter runs the AC automata over one field value and records
+// literal presence facts. Metrics: ACOutputCount counts raw automaton
+// output events; UniqueLiteralHitCount counts leaf-presence bits newly set.
+// The scan never allocates per output event (facts go straight into the
+// present bitmap). It returns nil only when AC must be skipped entirely
+// (invalid UTF-8 input): all regexes then take the original path.
+func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fieldScan {
+	if fp == nil || !tm.prefilterOn.Load() {
+		return nil
+	}
+	if !utf8.ValidString(fieldValue) {
+		// Blocker item 2 admission rule: byte-level facts are unsound on
+		// invalid UTF-8 (regexp2 decodes invalid bytes to U+FFFD).
+		return nil
+	}
+	present := make([]bool, fp.leafCount)
+	uniqueHits := int64(0)
+	mark := func(leaves []int32) {
+		for _, l := range leaves {
+			if !present[l] {
+				present[l] = true
+				uniqueHits++
+			}
+		}
+	}
+	if len(fieldValue) >= fp.minLen() {
+		if fp.sensitive != nil {
+			tm.pfMetrics.acOutputCount.Add(fp.sensitive.scan([]byte(fieldValue), func(id int32) {
+				mark(fp.sensPatLeaves[id])
+			}))
+		}
+		if fp.folded != nil {
+			lowered := acextract.LowerInput(fieldValue)
+			tm.pfMetrics.acOutputCount.Add(fp.folded.scan([]byte(lowered), func(id int32) {
+				mark(fp.foldPatLeaves[id])
+			}))
+		}
+	}
+	tm.pfMetrics.uniqueLiteralHitCount.Add(uniqueHits)
+	return &fieldScan{present: present}
+}
+
+func (fp *fieldPrefilter) minLen() int {
+	m := -1
+	if fp.sensitive != nil && (fp.sensitive.minLen < m || m == -1) {
+		m = fp.sensitive.minLen
+	}
+	if fp.folded != nil && (fp.folded.minLen < m || m == -1) {
+		m = fp.folded.minLen
+	}
+	if m < 0 {
+		m = 0
+	}
+	return m
+}
+
+// matchRegexPrefiltered is the single decision point used by both
+// evaluatePendingRegex and collectDirectCandidates. An AC exclusion returns
+// (false, nil) — byte-identical to the original regex not matching — so all
+// downstream state transitions are the original ones.
+func (tm *Engine) matchRegexPrefiltered(fp *fieldPrefilter, condIdx int, scan *fieldScan, node *regexNode, fieldValue string, ex *matchExecution) (bool, error) {
+	if fp != nil && scan != nil && condIdx >= 0 && condIdx < len(fp.conds) {
+		cond := fp.conds[condIdx]
+		if cond != nil {
+			tm.pfMetrics.totalRegexChecks.Add(1)
+			if !evalPreCond(cond, scan.present) {
+				tm.pfMetrics.acExcludedCount.Add(1)
+				// AC exclusion is a lossless true negative, not a budget
+				// skip: it does not flag the execution incomplete.
+				return false, nil
+			}
+			tm.pfMetrics.uniqueCandidateCount.Add(1)
+		}
+	}
+	return tm.matchRegexBudgeted(ex, node.regex, fieldValue)
+}

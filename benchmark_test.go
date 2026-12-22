@@ -67,6 +67,6 @@ func BenchmarkRegexRuleMatch(b *testing.B) {
 	rule := Rule{Type: MatchRegexp, Values: []any{`/admin/[0-9]+`}}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = verifyRange(rule, "/admin/12345", false)
+		_ = verifyRange(rule, "/admin/12345", false, nil)
 	}
 }

@@ -94,14 +94,14 @@ func TestSensitivityScanRuleHonorsMode(t *testing.T) {
 	}}
 	engine := newGroupTestEngine(t, rules)
 	other := map[string]string{"Method": "GET", "Path": "/public"}
-	if _, hit, _ := engine.matchTree(other, false); hit {
+	if _, hit, _, _ := engine.matchTree(other, false); hit {
 		t.Fatal("sensitivity rule matched non-matching value with presence mode disabled")
 	}
-	if _, hit, _ := engine.matchTree(other, true); !hit {
+	if _, hit, _, _ := engine.matchTree(other, true); !hit {
 		t.Fatal("sensitivity rule did not match with presence mode enabled")
 	}
 	hitEvent := map[string]string{"Method": "GET", "Path": "/admin/users"}
-	if _, hit, _ := engine.matchTree(hitEvent, false); !hit {
+	if _, hit, _, _ := engine.matchTree(hitEvent, false); !hit {
 		t.Fatal("sensitivity rule did not match matching value with presence mode disabled")
 	}
 }

@@ -84,7 +84,7 @@ func TestRealworldPhaseTiming(t *testing.T) {
 		start = time.Now()
 		aggregates := aggregateFreeCandidates(entries)
 		tm := engine
-		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates)
+		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates, nil)
 		candidates := candidatesFromProgress(aggregates)
 		aggregateUs := time.Since(start).Microseconds()
 		existing := map[string]bool{}

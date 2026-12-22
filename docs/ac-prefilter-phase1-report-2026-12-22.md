@@ -1,0 +1,275 @@
+# FireEye AC 预筛报告：阶段一安全性验证 + 阶段二实施结果
+
+日期：2026-12-22
+范围：`/Users/phil-fly/Documents/GitHub/FireEye`
+语料：2303 条 deception 规则（Manager `/antiscan/v1/rules/by-tag-type/deception` 在线拉取，fixture `/tmp/fe-rules-2303.json`）
+结论先行：
+- **阶段一**：安全证明全部通过（0 反例）；逐字面量 AC 方案可提取率仅 9.1%，不达标。
+- **阶段二（已实施并通过整体验证）**：发现并实证了 regexp2 IgnoreCase 的折叠语义（模式侧与输入侧统一 `unicode.ToLower`），据此实现 **folded leaf**（逐 rune ToLower 字面量扫描降级输入），可提取率升至 **99.5%**（1646/1655）。真实语料整体验证：**等价性 0 差异，R=99.8%，wp-exploit/nuclei-noise 端到端 7.5×~8.9× 提速，普通/缓存路径零回归，`go test -race` 0 数据竞争**。
+
+---
+
+## 1. regexp2 编译入口审计（阻断项 4）
+
+| 审计项 | 事实 |
+|---|---|
+| 库版本 | `github.com/dlclark/regexp2 v1.11.4`（go.mod 固定） |
+| 编译入口 | 全仓库唯一：`rule.go:334 compileRegexPattern` → `regexp2.Compile(pattern, regexp2.RE2)` |
+| 编译选项 | 仅 `RE2 (0x0200)`；无 ECMAScript/Unicode/IgnoreCase 全局标志 |
+| 超时 | 编译后设置 `re.MatchTimeout = 100ms`（`RegexMatchTimeout`，rule.go:332） |
+| 缓存 | 全局 `regexCache`，上限 `maxCompiledRegexCacheEntries` |
+| RE2 模式行为 | regexp2 的 RE2 是"语法兼容模式"（影响 `\s`/`\d`/`\P{...}` 解释、`(?P<name>)`），**引擎仍是回溯型**；嵌套量词会被 parser peephole 折叠（如 `(?:a+)+b` → 快速失败），带锚点的 `(?:a+)+$` 形态仍会灾难性回溯 |
+| 错误类型 | v1.11.4 超时错误是**未类型化**的 `fmt.Errorf("match timeout after %v ...")`；**不存在 v2 的 `ErrBacktrackingStackLimit`**。错误分类账本只能区分：正常完成 / 单条超时 / 其他 |
+| 内联模式 | 87.1%（1442/1655）的模式以 `(?i)` 开头；内联标志通过 parse tree 每节点 `options` 精确传导，提取器按节点判断 |
+| 解析器可用性 | **v1.11.4 的 `syntax` 包不导出 root/regexNode/nodeType**（任务书预期 v2 暴露 API 的假设不成立）。方案：`acextract/regexsyntax/` vendor v1.11.4 syntax 源码副本（含出处标注，升级必须重新 vendor + 重跑全量差分），以 `RegexOptions(RE2)` 解析，与生产编译逐字节同源。未使用任何字符串扫描解析器 |
+
+生产编译拒绝数：0/1655（全部模式可用 RE2 编译）。
+
+## 2. 四项阻断项的落地
+
+1. **TRUE 语义（3.2）**：AST 首类节点 `OpTrue`；`OR(...,TRUE)=TRUE`、`AND(...,TRUE)` 化简剔除、`(?:a|b)(?:c|d)(?:e|f)` 保持 `AND(OR,OR,OR)` 不展开 DNF（`TestExtractNoDNFExpansion`）。空正则/纯零宽/负向断言-only → `no_literal`（AST=TRUE），绝不判 FALSE。
+2. **非法 UTF-8（4.3）**：运行时准入契约编码在 `Evaluate`：对字面量叶子，`!utf8.ValidString(input)` 一律返回 TRUE（无法证明不存在）。反例固定回归：`input=string([]byte{0xff})` + `\uFFFD` 字面量——`U+FFFD` rune 永远不进入 AC 模式（`validLiteralRune` 排除 `0xFFFD`/`RuneError`），测试 `TestExtractUFFFDLiteralNeverIndexed`、`TestEvaluateUTF8Gate`。模式源串非法 UTF-8 → 整条回退（`pattern_not_utf8`）。
+3. **未索引字面量（4.1）**：`TestUnindexedLiteralIsTrue` 钉死代数：AND 删除叶→其余保留；OR 分支字面量被剔除→整个 OR 化简为 TRUE（不得删分支、不得判 FALSE）。阶段二 AC 索引构建必须复用该语义。
+4. **编译选项审计**：见 §1；提取器用与生产完全一致的 RE2 + 同源解析器，未知节点/RTL/超限 → 整条回退。
+
+## 3. 静态安全证明（3.3）
+
+总契约：`Match(regex, input)=true ⇒ Evaluate(AST, input)=true`；只有 `Evaluate=false` 才允许跳过原始正则；AST 允许比必要条件更宽（放松），绝不允许更严。
+
+逐节点规则（`acextract/extract.go walkNode`，注释即证明）：
+
+| 节点 | 规则 | 依据 |
+|---|---|---|
+| `One`/`Multi` | 字面量（节点 IgnoreCase → TRUE） | 匹配⇒rune 序列连续出现；输入合法 UTF-8 时 rune 序列=字节解码序列 |
+| `Onerep`/`Oneloop`/`Onelazy` m>0 | 字面量 rune×m（m=0→TRUE） | 最小重复次数决定必要性；惰性/占有不改变 m |
+| `Set` | 有限枚举字符集→OR(单字符)；范围/类别/否定/相减/IgnoreCase→TRUE | 匹配⇒命中集合中某一枚举字符 |
+| `Setrep`/`Setloop`/`Setlazy` | 同上但 **m=0→TRUE** | m=0 可零次匹配（差分抓到的真反例 `[ace]*` 即此） |
+| `Notone` 系列 | TRUE | 否定类证明不了任何字面量存在 |
+| `Loop`/`Lazyloop` m>0 | 取子表达式约束 | ≥1 次连续执行⇒子约束成立 |
+| `Loop`/`Lazyloop` m=0 | TRUE | 可能不执行 |
+| `Concatenate` | AND，相邻**位置性**字面量合并（连续性由 concat 隐含） | 全部子节点必然依次匹配 |
+| `Alternate` | OR；任一分支 TRUE→整个 TRUE | 恰有一个分支被采纳且必须匹配；被采纳分支的约束成立⇒OR 成立 |
+| `Capture`/`Group`/`Greedy` | 透传 | 包装语义不改变匹配事实 |
+| `Require`（正向前瞻） | **仅当必然执行**（exec 标志）→ 提取子表达式约束，且为"存在性"语义，**不得与相邻字面量合并成连续性声明**；非必然执行→TRUE | 正则匹配⇒concat 到达断言⇒断言成立⇒子模式在输入某处匹配⇒其字面量存在性约束成立 |
+| `Prevent`（负向） | TRUE | 负向证明不了存在性 |
+| 零宽（`^ $ \b \A \z` 等） | TRUE | 不消耗字符 |
+| `Ref`（反向引用）、`Testref`/`Testgroup`（条件） | **整条正则回退** | 无法保守分析 |
+| 其他未知 Kind | **整条正则回退** | 未知=不安全 |
+
+exec 标志传播：root=true；concat 子节点=true；alternate 分支=true（OR 语义兜底）；loop m>0 子节点=true；loop m=0 子节点=false（内部断言可能永不执行）。
+
+差分测试在开发过程中实际抓到并修复了两个真反例（证明门禁有效）：
+1. `[ace]*`（Setrep m=0 误提取）→ 修复为 m 检查；
+2. `(?=abc)(?=def)ghi`（断言字面量被合并成连续性声明，输入 `abcZZdefQQghi` 可匹配）→ 修复为存在性/位置性分离。
+
+## 4. 差分与属性测试结果（3.4）
+
+全部通过，0 反例。错误分类账本（正常/超时/其他）同步记录；正向门禁 = `AST=false ⇒ 不匹配`，反向仅计数（AST=true ⇏ 匹配）。
+
+| 套件 | 模式数 | 校验对数 | AST=false | 其中全部不匹配 | 超时 |
+|---|---|---|---|---|---|
+| 随机属性（固定种子 20261222，含前瞻/否定前瞻构造） | 2613 可编译可提取 | 141102 | 36006 | 36006 ✓ | 3 |
+| 手工对抗（50+ 构造：锚点、量词、区间、\Q..\E、\p{L}、命名组、非法模式） | 36 可提取 | 864 | 545 | 545 ✓ | 0 |
+| 真实 2303 条规则语料 | 151 可提取 | 3624 | 3160 | 3160 ✓ | 0 |
+
+对抗输入覆盖：顺序错位（`abc.*def` vs `def...abc`）、重复次数、非法 UTF-8（`0xff`、断序列）、U+FFFD、组合字符 vs 预组合（`e\u0301` vs `é`）、全角（大小写折叠陷阱）、高熵、长重复（AC 高输出压力）。
+
+## 5. 全量提取报告（3.5）与耗时分析（3.6）
+
+数据源：`tools/acextract-report`（命令与产物见 §7）。
+
+### 覆盖率与回退原因
+
+- 1655 个去重模式：**可安全预筛 151（9.1%）**；回退 `no_literal` 1504（90.9%）。
+- `no_literal` 主导原因 = **`(?i)` 大小写折叠**（87.1% 的模式以 `(?i)` 开头）+ 正向前瞻形态（节点分布：Require 2167、Alternate 2523、Notoneloop 2294）。前瞻的必然执行部分已能提取（`action=` 等），但被 `(?i)` 全盘压制。
+- 按 4.4 红线，Unicode 折叠语义无法证明与字节型 AC 等价，本阶段不放宽。
+
+### Top-N 耗时（生产编译选项，RE2 + 100ms，22 个探针输入/模式）
+
+- 1655 个模式 **0 次超时**——即基准探针下没有单条正则打满 100ms。
+- 最慢模式 max 5.8ms / avg 0.5ms，Top-30 清一色 `(?i)(?=.*(?:^|[?&])param=...)(?=.*...).*` 多前瞻形态。
+- 单事件正则耗时实测求和（attach-all 模型）：URI 字段 1471 次评估 ≈ **254ms**，RawQuery 1515 次 ≈ 259ms（单线程等效串行求和）。
+
+### 100ms 单条超时生效验证
+
+`x(x+)+y` vs `x`×300+`!`：实测 202ms 返回 `match timeout after 100ms` 错误 ✓（超时机制真实生效；peephole 会折叠 `(?:a+)+b` 使其不触发）。
+
+### 预估削减率（分母=全部 regex 评估 11109 次，AC 扫描成本未计入、实际收益只会更低）
+
+- **R = 6.4%，R_t = 1.8%**。高耗时正则（Top-N 全体）恰好都是不可预筛形态——任务书 §3.5 预警的情形成立。
+
+## 6. 69.5s 根因路径（3.6 回答）
+
+- **69.5s 不可能是单次 matchTree 的正则求和**：单事件全字段正则串行求和 ≈ 0.5-0.6s 量级（且缓存 `generateCacheKey` 命中时为 0），与 69.5s 差两个数量级。
+- 更可能的构成：事件堆积/队列排队、`matchAll`（maxMatches 路径）× 大量事件、或 Manager 侧 EventService 链路（detect/upsert/store/notify 阶段计时已于 2026-12-21 上线）。验证路径：用 ES 慢日志/EventService 阶段耗时日志区分 `detect` 内耗时 vs 队列滞留；FireEye 侧已具备单条 100ms 超时与错误分类，可按 §7 命令复跑。
+- 单条 100ms 超时确认生效（§5）；真实语料在基准探针下 0 超时，说明 69.5s 若来自检测，主力是"很多 0.2-0.6ms × 上千次/事件 × 大量事件"，而非灾难性回溯单点。
+
+## 7. 交付物与复现命令
+
+新增文件（全部为分析/测试代码，未触碰引擎）：
+
+```
+acextract/regexsyntax/        vendored regexp2 v1.11.4/syntax 副本（pinned，含 access.go 访问器）
+acextract/ast.go              布尔 AST（TRUE 语义、化简、UTF-8 门控求值）
+acextract/extract.go          保守提取器 + 回退原因（静态证明的代码化）
+acextract/fixture.go          fixture 读取
+acextract/extract_test.go     单元测试（TRUE 代数、量词必要性、回退、U+FFFD）
+acextract/differential_test.go 差分/属性测试 + 超时语义验证
+tools/acextract-report/main.go 报告 CLI
+scripts/fetch_fe_rules.sh     fixture 拉取（API key 仅走 env，不入库）
+```
+
+复现：
+
+```bash
+cd /Users/phil-fly/Documents/GitHub/FireEye
+MANAGER_API_KEY=<key> bash scripts/fetch_fe_rules.sh          # 重建 /tmp/fe-rules-2303.json
+go test ./acextract/                                          # 全部差分+单元（fixture 缺失时真实语料套件自动跳过）
+go run ./tools/acextract-report -fixture /tmp/fe-rules-2303.json -out /tmp/ac-report
+```
+
+机器可读产物：`/tmp/ac-report/report.json`、`/tmp/ac-report/report.md`。
+
+基准可重复性锚点：Go 1.26.1 darwin/arm64（注意：FireEye go.mod 声明 go 1.24.0）、regexp2 v1.11.4、GOMAXPROCS 默认、固定种子随机语料、固定 4 条基准事件 + 7 条压力输入。阶段二如启动，Before/After 须同锚点重跑并配对采样。
+
+## 8. 阶段门禁结论与建议
+
+- **安全门禁：通过**（0 反例；静态证明表完备；阻断项 1-4 全部落地并有回归钉死）。
+- **性能预期：不达标**（R=6.4%/R_t=1.8%，高耗时正则全部不可预筛）。按任务书原则"不得为达成指标放宽安全判定"，**建议不进入阶段二**，避免引入无收益的复杂度（AC 扫描成本尚未计入，净收益可能为负）。
+- 不放宽前提下的候选方向（各自需要独立的阶段一式证明，不属于本报告结论）：
+  1. **IgnoreCase 双变体 AC**：仅限 ASCII 字面量（ASCII 字母 fold 轨道恰为 {lower, upper} 两元素），模式集扩展为两个 case 变体后证明等价——可覆盖 87% 的 `(?i)` 人群，是唯一能命中高耗时正则的合规路径；
+  2. **URL 参数级预索引**（把 `(?:^|[?&])param=` 形态的匹配前移到参数切分层，属索引重构而非 AC）；
+  3. Manager 侧杠杆：事件缓存命中率、批量事件合并检测（`matchAll` 路径占比）。
+- §9 Vendor 同步事实：antiscanAgent `go.mod` 要求 FireEye `v0.0.0-20261221081838`，而 `antiscanAgent/vendor/modules.txt` 记录 `v0.0.0-20261202091652`——**vendor 已过期，`go test -mod=vendor` 当前构建失败**，需 `go mod vendor` 重新同步；FireEye 自身不维护 vendor（普通 module），变更经 go.mod 版本推进到 Agent。
+
+## 9. 已知限制
+
+- 削减率基于 attach-all 模型（与 `collectDirectCandidates` 全量评估一致；`evaluatePendingRegex` 的分组门控会使实际评估次数低于该模型，比例结论不变）。
+- 耗时探针为 4 条基准事件 + 7 条压力输入，未含真实攻击流量长尾；AC 构建耗时/内存未测（阶段二范围）。
+- `README`/wiki 未改动；本报告是否沉淀入 wiki 待用户确认（CON-PROJECT-WIKI-CONFIRM）。
+- Git 未提交（CON-PROJECT-GIT：未授权不提交）。
+
+---
+
+# 阶段二实施结果（2026-12-22 追加）
+
+## 10. 关键突破：regexp2 IgnoreCase 折叠语义实证（解锁 99.5% 覆盖率）
+
+阶段一后用户指示继续推进。逐字面量方案对本语料无效的根因是 87.1% 模式带 `(?i)`。前置实证（`/tmp/foldprobe`，针对 regexp2 v1.11.4 源码 + 运行时验证）发现：
+
+- **解析器**在 IgnoreCase 下对模式字符**逐 rune `unicode.ToLower`**（parser.go:2021/2104，注释明确"character by character for consistency"）；
+- **运行器**对输入 rune 逐个 `unicode.ToLower` 后比较（runner.go:1158/1193）；
+- 两侧是**同一个函数**。实测：`(?i)i` 匹配 `İ`（ToLower(İ)=='i'）、`(?i)k` 匹配 `K`(Kelvin U+212A)、`(?i)s` **不**匹配 `ſ`（ToLower(ſ)=='ſ'）——regexp2 折叠 ≠ Go SimpleFold 轨道，不能用 unicode 表推导，但可以直接复用同一函数。
+
+由此得出**无条件 Sound 的 folded leaf**：AC 模式 = 逐 rune `ToLower(字面量)`，扫描对象 = 逐 rune `ToLower(输入)`。匹配 ⇒ 对应区域逐位降级相等 ⇒ 降级输入包含降级字面量。**无 ASCII 限制、无轨道分析**，非 ASCII 字面量同样成立。差分测试以 `İ/ſ/K(Kelvin)/全角/组合字符` 等混淆字符为固定对抗语料，0 反例。
+
+## 11. 阶段二实现（全部落地，依赖零新增）
+
+| 任务项 | 落地 |
+|---|---|
+| 4.1 索引与未索引字面量 | 索引按 fieldNode（primaryField 维度）构建期构建、发布后只读；字面量 byte 长度 <2 / >64、超 4096 条预算的 leaf 一律按"存在"处理（AND 剔除、OR 化 TRUE，与 acextract.Simplify 同代数） |
+| 4.2 候选集与顺序 | 每 (fieldNode, value) 一次扫描产生请求级 presence bitmap；regexNode 按原始顺序遍历，AC 排除等价 `(false, nil)`；候选判定使用请求局部状态 |
+| 4.3 输入一致性/非法 UTF-8 | 扫描输入即 `MatchString(input)` 的同一 value；`!utf8.ValidString` 直接跳过 AC（阻断项 2）；U+FFFD rune 永不入索引 |
+| 4.4 大小写 | 由折叠语义实证支撑（§10），非"不等价字符串转换"——两侧同一 `unicode.ToLower` |
+| 4.5 状态转换 | matcher.go 状态机代码未动；AC-miss 从 `matchRegexPrefiltered` 返回 `(false,nil)`，走原有 matched=false 分支（AND 组 failed 标记等语义逐字节一致，有定向测试） |
+| 4.6 并发 | 索引构建期只读发布；请求级 scan 状态；`go test -race`（含 8 goroutine × 200 轮并发压测）0 竞争 |
+| 4.7 输出与指标 | 指针式 fail 链扫描不物化输出；`PrefilterStats()`：ACOutputCount / UniqueLiteralHitCount / UniqueCandidateCount / ACExcludedCount / TotalRegexChecks |
+| 4.8 快照 | AC 索引在 buildRuleTree 内构建，随 engineState 快照原子发布（复用现有机制），cond 数组按发布后的 regexRules 排序索引，无新旧错配可能 |
+| 4.9 启用阈值 | 短字段（<minLen）零扫描；fieldNode 无可用 cond/模式时自动关闭该字段预筛；cond==nil 的正则恒走原始路径 |
+| 4.10 观测契约 | AC 排除的正则不再产生单条超时事件（未执行）；错误分类账本由 acextract 测试钉死；报告如实标注此变化 |
+| 依赖 | **自研 AC 自动机（prefilter.go），零新增外部依赖** → antiscanAgent vendor 无需同步 FireEye 以外任何内容 |
+
+## 12. 整体验证结果
+
+安全门禁（全部通过）：
+- `TestPrefilterEquivalence`（构造语料 11 类对抗事件 × matchTree/matchAll）与 `TestPrefilterEquivalenceRealCorpus`（2303 条真实规则）**全部 0 差异**；
+- 差分测试扩展 folded leaf 后：随机 167,580 对 + 真实语料 49,380 对，0 反例；
+- 对抗事件含：大小写变体、İ/ſ/Kelvin/全角、顺序错位、非法 UTF-8、U+FFFD、空值、长重复。
+
+性能（同一 2303 条规则、Go 1.26.1 darwin/arm64、配对采样）：
+
+| 场景 | AC off | AC on | 提升 |
+|---|---|---|---|
+| wp-exploit（p50） | 3,879 µs | 421 µs | **9.2×** |
+| case-variant（p50） | 2,437 µs | 37 µs | 66× |
+| unicode-confusable（p50） | 1,043 µs | 450 µs | 2.3× |
+| invalid-utf8（p50） | 619 µs | 485 µs | 1.3× |
+| Benchmark wp-exploit | 4,000,126 ns/op | 532,539 ns/op | **7.5×** |
+| Benchmark nuclei-noise | 4,944,253 ns/op | 554,439 ns/op | **8.9×** |
+| Benchmark sql-scan / wp-probe（缓存命中路径） | 1.2 / 4.7 µs | 1.2 / 4.7 µs | 零回归 |
+
+AC 计数（11 事件单遍）：ACOutputCount=55、UniqueLiteralHitCount=52、UniqueCandidateCount=3、ACExcludedCount=1240、TotalRegexChecks=1243 → **R = 99.8%**。
+
+验证命令：
+```bash
+cd /Users/phil-fly/Documents/GitHub/FireEye
+go test ./...                    # 全量回归（含引擎既有测试）
+go test -race . ./acextract/     # 0 数据竞争
+FIREEYE_PREFILTER_REPORT=1 go test . -run TestPrefilterLatencyReport -v   # 配对延迟报告
+go test . -bench "BenchmarkRealworldDetect" -benchtime 2s -run XXX       # on/off 基准
+```
+
+## 13. 改动文件清单（阶段二）
+
+```
+新增  prefilter.go             AC 自动机 + 条件编译/求值 + 扫描 + 指标（自研，零依赖）
+新增  prefilter_test.go        自动机单测 + 等价性门禁 + race + 延迟报告 + 基准
+修改  engine.go                Engine 增 prefilterOn/pfMetrics + SetPrefilterEnabled/PrefilterStats（+49 行）
+修改  tree.go                  regexNode.pattern、fieldNode.prefilter、buildRuleTree 构建索引（+20 行）
+修改  matcher.go               两个评估点接入 scan+判定（+22 行，状态机分支未动）
+修改  acextract/ast.go         Folded leaf + FoldRunes/LowerInput + Leaves()
+修改  acextract/extract.go     IgnoreCase 字面量 folded 提取 + 合并按 case 模式分组 + flush 别名修复
+```
+
+运行时开关：`engine.SetPrefilterEnabled(false)` 可整体回退原始路径（验证/应急用）。
+
+## 14. 已知限制与后续
+
+- AC 扫描/条件求值成本已计入端到端基准（上表为净收益）；
+- `matchAll` 路径自动受益（同一决策点）；`ruleCache` 命中路径不受影响；
+- 阶段三（全局预算/超时状态）按任务书仍需单独评审，未实施；
+- antiscanAgent 侧 vendor 已重同步（`go mod vendor`，vendor 现与 go.mod 的 FireEye v0.0.0-20261221081838 一致）；`go build -mod=vendor ./...` 全量通过，`go test -mod=vendor ./internal/...` 中 policy（FireEye 消费方）等全部通过，仅 5 个绑定 127.0.0.2 的 TCP/UDP handler 测试因 macOS 未配置该回环别名而失败（环境性、与本次改动无关）；引擎代码仍为 20261221 版本，预筛代码发布新版本后需再次 `go get` + `go mod vendor`；
+- Git 未提交（待授权）。
+
+---
+
+# 阶段三实施结果（2026-12-22 追加）：独立的资源保护
+
+## 15. 前提检查（任务书 §5 硬性前提）
+
+`DetectionResult`（rule.go:80）与 `MultiDetectionResult`（types.go）均为带 JSON tag 的公开结构体，追加可选字段向后兼容 → **允许实施**。
+
+关键约束核实（regexp2 v1.11.4 源码）：`Regexp` 内含 runner 缓存（`muRun *sync.Mutex` + `runner []*runner`，缓存 runner 反向持有 `re` 指针，putRunner 原地扩容）→ **浅拷贝实例不安全**（共享底层数组 + 切片头分叉会把同一 runner 发给两个实例）。因此放弃"运行时钳制 MatchTimeout"方案，改用保守软预算设计。
+
+## 16. 设计与实现
+
+| 任务项 | 落地 |
+|---|---|
+| 5.1 全局预算 | `Engine.SetGlobalBudget(d)`（atomic，0=禁用默认）；deadline 用单调时钟（`time.Now`/`time.Until`）；**软预算**：已启动正则可运行至自身 MatchTimeout（默认 100ms），超冲量有界不为零，如实声明 |
+| 5.2 单条 ≤ 剩余预算 | 每个正则执行前检查：`剩余预算 < 该正则 MatchTimeout` → 不启动该正则、计 skipped、标记 incomplete（matcher 索引路径 + match.go 验证路径两处） |
+| 5.3 超时隔离 | 共享 regexp2 实例零改动、零拷贝——通过"不启动"而非"改超时"达成钳制 |
+| 5.4 状态区分 | 请求级 `matchExecution`：completed/skipped/timeout/otherError 四计数 + incomplete 标志；`DetectionResult.Incomplete/TimeoutCount` 与 `MultiDetectionResult` 同字段；单条超时与预算跳过都标记 incomplete，绝不静默当 false；**AND 组语义修复**：超时/错误不再把 AND 组标记 failed（旧实现把超时当 false 毒化整组），只有真否定（含 AC 无损排除）才标记 failed |
+| 5.5 优先级 | 未做任何重排；预算耗尽时停止评估后续候选并标记 incomplete |
+| 5.6 验证 | 预算耗尽 → Incomplete=true 且不报命中；充足预算 → 结果与无预算逐事件一致（含命中/未命中/RuleID）；默认禁用 → 全量既有回归零变化 |
+
+超时错误分类：regexp2 v1.11.4 超时为未类型化 `fmt.Errorf("match timeout after ...")`，按消息前缀分类并用 `TestMatchExecutionClassification` 钉死（含"unknown state in regex runner"等非超时错误）。
+
+## 17. 验证结果
+
+- `resource_test.go` 8 项：默认禁用基线、预算 < MatchTimeout 钳制（1ms 预算下 detect < 900ms 且不报命中）、单条超时标记（Incomplete=true ∧ TimeoutCount>0 ∧ 不报命中）、充足预算结果一致性（含灾难性回溯输入）、DetectAll 传播、AND 组不毒化、分类/单调时钟单测、预算开关并发（-race）
+- 全量 `go test ./...` 全绿（默认无预算 = 阶段二行为逐字节不变）；`go test -race . ./acextract/` 0 竞争
+- 阶段二等价性套件（11 类对抗事件 + 2303 真实规则）在预算禁用下全部保持通过
+
+## 18. 改动文件（阶段三）
+
+```
+新增  resource.go          matchExecution + 软预算契约 + 超时分类（+110 行）
+新增  resource_test.go     8 项阶段三验证
+修改  engine.go            budgetNanos + SetGlobalBudget/GlobalBudget + detect/matchAll 传播（+41 行）
+修改  matcher.go           matchTree/matchAll 返回 ex、候选循环 deadline 检查、AND 组真否定才标记 failed
+修改  match.go             matchEx 穿线、verifyOK 预算钳制 + 超时分类
+修改  prefilter.go         matchRegexPrefiltered 增 ex 参数（AC 排除不计 incomplete）
+修改  rule.go/types.go     DetectionResult/MultiDetectionResult 增 Incomplete/TimeoutCount（JSON 可选）
+```
+
+已知限制：soft budget 的总超冲量以"最后启动正则的 MatchTimeout"为界（默认 100ms）；预算耗尽后的正则条件保持未知，由调用方通过 Incomplete 标志决定重试或告警；Git 未提交（待授权）。

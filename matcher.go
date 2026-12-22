@@ -10,7 +10,7 @@ import (
 // unconditionally made every event materialise hundreds of bogus progress
 // entries for differences that belong to unrelated rules.
 func scanRuleMatches(pattern Rule, fieldValue string, sensitivityMode bool) bool {
-	return verifyRange(pattern, fieldValue, sensitivityMode)
+	return verifyRange(pattern, fieldValue, sensitivityMode, nil)
 }
 
 // collectFieldCandidates gathers "free" candidates for one field: exact value
@@ -116,7 +116,7 @@ func aggregateFreeCandidates(entries []rulePriorityPair) map[string]*ruleProgres
 // or the group has no value conditions at all. Groups whose value conditions
 // failed are skipped entirely, avoiding regex evaluation for rules that cannot
 // match anyway.
-func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, primaryFields []string, aggregates map[string]*ruleProgress) {
+func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, primaryFields []string, aggregates map[string]*ruleProgress, ex *matchExecution) {
 	for _, fieldName := range primaryFields {
 		fieldNode, exists := tree.fieldNodes[fieldName]
 		if !exists || len(fieldNode.regexRules) == 0 {
@@ -135,7 +135,15 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 			if !present || fieldValue == "" {
 				continue
 			}
-			for _, regexNode := range fieldNode.regexRules {
+			// Phase-2 AC prefilter: one scan per (fieldNode, value) produces
+			// request-local literal presence facts; scan == nil means AC is
+			// skipped and every regex takes the original path.
+			fp := fieldNode.prefilter
+			var scan *fieldScan
+			if fp != nil {
+				scan = tm.scanFieldPrefilter(fp, fieldValue)
+			}
+			for idx, regexNode := range fieldNode.regexRules {
 				progress, known := aggregates[regexNode.ruleID]
 				var gs *groupProgress
 				seen := 0
@@ -153,7 +161,7 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 				if seen < required-regexNode.regexCount {
 					continue
 				}
-				matched, err := regexNode.regex.MatchString(fieldValue)
+				matched, err := tm.matchRegexPrefiltered(fp, idx, scan, regexNode, fieldValue, ex)
 				if err == nil && matched {
 					if !known {
 						progress = &ruleProgress{
@@ -181,9 +189,12 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 					}
 					continue
 				}
-				if regexNode.groupIsAND && gs != nil {
-					// A failed required regex makes an AND group unsatisfiable;
-					// skip its remaining regex conditions for this event.
+				if err == nil && regexNode.groupIsAND && gs != nil {
+					// A true negative makes an AND group unsatisfiable; skip
+					// its remaining regex conditions for this event. Errors
+					// (timeout, budget skip, other match errors) leave the
+					// condition unknown — they must NOT mark the group
+					// failed (phase-3 contract, task-book 5.4).
 					gs.failed = true
 				}
 			}
@@ -230,7 +241,7 @@ func aggregateGroupCandidates(entries []rulePriorityPair) []rulePriorityPair {
 // verification (the legacy behaviour) is cheaper. Default-bucket entries are
 // merged with the same dedupe because a rule reachable through the index does
 // not need a second verification slot.
-func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTree, primaryFields []string, sensitivityMode bool) []rulePriorityPair {
+func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTree, primaryFields []string, sensitivityMode bool, ex *matchExecution) []rulePriorityPair {
 	seen := make(map[string]struct{})
 	var entries []rulePriorityPair
 	appendUnique := func(pair rulePriorityPair) {
@@ -264,11 +275,17 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 					appendUnique(rulePair)
 				}
 			}
-			for _, regexNode := range fieldNode.regexRules {
+			// Phase-2 AC prefilter (see evaluatePendingRegex).
+			fp := fieldNode.prefilter
+			var scan *fieldScan
+			if fp != nil {
+				scan = tm.scanFieldPrefilter(fp, fieldValue)
+			}
+			for idx, regexNode := range fieldNode.regexRules {
 				if _, done := seen[regexNode.ruleID]; done {
 					continue
 				}
-				matched, err := regexNode.regex.MatchString(fieldValue)
+				matched, err := tm.matchRegexPrefiltered(fp, idx, scan, regexNode, fieldValue, ex)
 				if err == nil && matched {
 					appendUnique(rulePriorityPair{
 						ruleID:             regexNode.ruleID,
@@ -295,10 +312,11 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 	return entries
 }
 
-func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int) {
+func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int, *matchExecution) {
+	ex := newMatchExecution(tm.GlobalBudget())
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
-		return ThreatRule{}, false, 0
+		return ThreatRule{}, false, 0, ex
 	}
 	tree := state.ruleTree
 	primaryFields := state.primaryFields
@@ -306,7 +324,7 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 	cacheKey := generateCacheKey(event, sensitivityMode)
 	if cachedRule, found := tree.ruleCache.Get(cacheKey); found {
 		tree.updateHitCount(cachedRule.ID)
-		return cachedRule, true, 1
+		return cachedRule, true, 1, ex
 	}
 
 	matchAttemptCount := 0
@@ -319,44 +337,52 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 		// Every group indexed at most one condition: aggregation cannot
 		// filter anything, so verify the collected candidates directly
 		// (legacy behaviour, cheapest for small rule sets).
-		for _, candidate := range tm.collectDirectCandidates(event, tree, primaryFields, sensitivityMode) {
+		for _, candidate := range tm.collectDirectCandidates(event, tree, primaryFields, sensitivityMode, ex) {
+			if ex.exhausted() {
+				ex.markIncomplete()
+				break
+			}
 			if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
 				continue
 			}
 
 			matchAttemptCount++
-			if candidate.rule.match(event, sensitivityMode) {
+			if candidate.rule.matchEx(event, sensitivityMode, ex) {
 				tree.updateHitCount(candidate.ruleID)
 				tree.ruleCache.Store(cacheKey, *candidate.rule)
-				return *candidate.rule, true, matchAttemptCount
+				return *candidate.rule, true, matchAttemptCount, ex
 			}
 		}
-		return ThreatRule{}, false, matchAttemptCount
+		return ThreatRule{}, false, matchAttemptCount, ex
 	}
 
 	entries := tm.collectIndexedEntriesWithSensitivity(event, tree, primaryFields, sensitivityMode)
 	aggregates := aggregateFreeCandidates(entries)
-	tm.evaluatePendingRegex(event, tree, primaryFields, aggregates)
+	tm.evaluatePendingRegex(event, tree, primaryFields, aggregates, ex)
 	candidates := candidatesFromProgress(aggregates)
 	for _, candidate := range candidates {
+		if ex.exhausted() {
+			ex.markIncomplete()
+			break
+		}
 		matchAttemptCount++
 		if candidate.guaranteed && candidate.rule.Enabled {
 			tree.updateHitCount(candidate.ruleID)
 			tree.ruleCache.Store(cacheKey, *candidate.rule)
-			return *candidate.rule, true, matchAttemptCount
+			return *candidate.rule, true, matchAttemptCount, ex
 		}
 		if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
 			matchAttemptCount--
 			continue
 		}
-		if candidate.rule.match(event, sensitivityMode) {
+		if candidate.rule.matchEx(event, sensitivityMode, ex) {
 			tree.updateHitCount(candidate.ruleID)
 			tree.ruleCache.Store(cacheKey, *candidate.rule)
-			return *candidate.rule, true, matchAttemptCount
+			return *candidate.rule, true, matchAttemptCount, ex
 		}
 	}
 
-	return ThreatRule{}, false, matchAttemptCount
+	return ThreatRule{}, false, matchAttemptCount, ex
 }
 
 // collectIndexedEntries gathers indexed candidate entries for every primary
@@ -395,21 +421,22 @@ func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, 
 	return entries
 }
 
-func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMatches int) ([]ThreatRule, int, int) {
+func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMatches int) ([]ThreatRule, int, int, *matchExecution) {
+	ex := newMatchExecution(tm.GlobalBudget())
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
-		return nil, 0, 0
+		return nil, 0, 0, ex
 	}
 	tree := state.ruleTree
 
 	var candidates []rulePriorityPair
 	if !tree.groupedConditions {
 		// Simple trees verify collected candidates directly (see matchTree).
-		candidates = tm.collectDirectCandidates(event, tree, state.primaryFields, sensitivityMode)
+		candidates = tm.collectDirectCandidates(event, tree, state.primaryFields, sensitivityMode, ex)
 	} else {
 		entries := tm.collectIndexedEntriesWithSensitivity(event, tree, state.primaryFields, sensitivityMode)
 		aggregates := aggregateFreeCandidates(entries)
-		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates)
+		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates, ex)
 		candidates = candidatesFromProgress(aggregates)
 	}
 
@@ -425,6 +452,10 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 	totalMatches := 0
 	attemptedRules := 0
 	for _, candidate := range candidates {
+		if ex.exhausted() {
+			ex.markIncomplete()
+			break
+		}
 		attemptedRules++
 		if candidate.guaranteed && candidate.rule.Enabled {
 			tree.updateHitCount(candidate.ruleID)
@@ -438,7 +469,7 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 			attemptedRules--
 			continue
 		}
-		if !candidate.rule.match(event, sensitivityMode) {
+		if !candidate.rule.matchEx(event, sensitivityMode, ex) {
 			continue
 		}
 		tree.updateHitCount(candidate.ruleID)
@@ -447,7 +478,7 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 			matched = append(matched, *candidate.rule)
 		}
 	}
-	return matched, totalMatches, attemptedRules
+	return matched, totalMatches, attemptedRules, ex
 }
 
 // checkRequiredFields checks whether event data contains fields needed by a rule.

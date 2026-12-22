@@ -7,6 +7,13 @@ import (
 )
 
 func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
+	return t.matchEx(val, sensitivityMode, nil)
+}
+
+// matchEx is match with a phase-3 execution context. ex may be nil (no
+// budget instrumentation); it is only used for observation, never to change
+// match semantics.
+func (t *ThreatRule) matchEx(val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
 	if !t.Enabled {
 		return false
 	}
@@ -15,10 +22,10 @@ func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
 		if t.RequireAll {
 			logic = GroupLogicAND
 		}
-		return matchRuleSet(t.Rules, logic, val, sensitivityMode)
+		return matchRuleSet(t.Rules, logic, val, sensitivityMode, ex)
 	}
 	for _, group := range t.Groups {
-		if matchRuleSet(group.Rules, group.Logic, val, sensitivityMode) {
+		if matchRuleSet(group.Rules, group.Logic, val, sensitivityMode, ex) {
 			return true
 		}
 	}
@@ -26,7 +33,7 @@ func (t *ThreatRule) match(val map[string]string, sensitivityMode bool) bool {
 }
 
 // verifyOK checks one candidate value against one event value.
-func verifyOK(rule Rule, ruleValue any, data string) bool {
+func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) bool {
 	asString := func(v any) (string, bool) {
 		str, ok := v.(string)
 		return str, ok
@@ -64,9 +71,25 @@ func verifyOK(rule Rule, ruleValue any, data string) bool {
 		if re == nil {
 			return false
 		}
+		if ex != nil && (ex.exhausted() || re.MatchTimeout > ex.remaining()) {
+			// Soft-budget clamp: never start a regex whose MatchTimeout
+			// exceeds the remaining budget (task-book 5.2). The condition
+			// stays unknown and the result is flagged incomplete.
+			ex.skippedRegexCount++
+			ex.markIncomplete()
+			return false
+		}
 
 		ok, err := re.MatchString(data)
 		if err != nil {
+			if ex != nil {
+				if isMatchTimeoutError(err) {
+					ex.timeoutRegexCount++
+				} else {
+					ex.otherErrorCount++
+				}
+				ex.markIncomplete()
+			}
 			return false
 		}
 
@@ -96,7 +119,7 @@ func containsAll(fieldValue string, substrings []interface{}) bool {
 }
 
 // verifyRange checks field data against all configured rule values.
-func verifyRange(rule Rule, data string, sensitivityMode bool) bool {
+func verifyRange(rule Rule, data string, sensitivityMode bool, ex *matchExecution) bool {
 	if sensitivityMode && rule.Sensitivity {
 		return true
 	}
@@ -113,7 +136,7 @@ func verifyRange(rule Rule, data string, sensitivityMode bool) bool {
 	}
 
 	for _, v := range rule.Values {
-		matched := verifyOK(rule, v, data)
+		matched := verifyOK(rule, v, data, ex)
 		if matched && !rule.Negate {
 			return true
 		}
@@ -124,10 +147,10 @@ func verifyRange(rule Rule, data string, sensitivityMode bool) bool {
 	return rule.Negate
 }
 
-func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string, sensitivityMode bool) bool {
+func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
 	if logic == GroupLogicAND {
 		for rk, rV := range rules {
-			if !matchField(rk, rV, val, sensitivityMode) {
+			if !matchField(rk, rV, val, sensitivityMode, ex) {
 				return false
 			}
 		}
@@ -135,14 +158,14 @@ func matchRuleSet(rules map[string]Rule, logic GroupLogic, val map[string]string
 	}
 
 	for rk, rV := range rules {
-		if matchField(rk, rV, val, sensitivityMode) {
+		if matchField(rk, rV, val, sensitivityMode, ex) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool) bool {
+func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool, ex *matchExecution) bool {
 	eventKeys := strings.Split(rk, "|")
 	if rV.Type == MatchExists {
 		exists := false
@@ -163,7 +186,7 @@ func matchField(rk string, rV Rule, val map[string]string, sensitivityMode bool)
 		if !ok {
 			continue
 		}
-		if ret := verifyRange(rV, eventValue, sensitivityMode); ret {
+		if ret := verifyRange(rV, eventValue, sensitivityMode, ex); ret {
 			return true
 		}
 	}
