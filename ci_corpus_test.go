@@ -43,7 +43,9 @@ func TestCICorpusIntegrity(t *testing.T) {
 
 // TestCICorpusPrefilterEquivalence is the mandatory (never-skipped) CI gate:
 // on/off equivalence over the adversarial event corpus with cache-isolated
-// engines, plus a prefilter-engagement assertion.
+// engines, plus a prefilter-engagement assertion. The committed corpus is
+// the sole mandatory input; the real-corpus fixture is an OPTIONAL local
+// enhancement loaded without skipping (review round-2 P1-3).
 func TestCICorpusPrefilterEquivalence(t *testing.T) {
 	raw, err := os.ReadFile(ciCorpusPath)
 	if err != nil {
@@ -53,12 +55,13 @@ func TestCICorpusPrefilterEquivalence(t *testing.T) {
 	if err := json.Unmarshal(raw, &items); err != nil {
 		t.Fatalf("decode corpus: %v", err)
 	}
-	rules := loadRealworldRules(t) // real fixture only when present
-	if len(rules) == 0 {
-		// Decode the committed corpus with the same loader logic.
-		rules = decodeBenchItems(t, items)
-	} else {
-		rules = append(decodeBenchItems(t, items), rules...)
+	// Mandatory path: the committed synthetic corpus always runs.
+	rules := decodeBenchItems(t, items)
+	// Optional local enhancement: append the real corpus only when the
+	// fixture exists, never skipping the test over it.
+	if realRules, ok := loadRealworldRulesOptional(t); ok {
+		rules = append(rules, realRules...)
+		t.Logf("real-corpus fixture present: %d extra rules", len(realRules))
 	}
 	if len(rules) < ciCorpusRules {
 		t.Fatalf("corpus rules = %d, want >= %d", len(rules), ciCorpusRules)

@@ -123,7 +123,7 @@ func TestRealworldCandidateCount(t *testing.T) {
 				if !present || v == "" {
 					continue
 				}
-				total += len(engine.collectFieldCandidates(fieldNode, v, false))
+				total += len(engine.collectFieldCandidates(fieldNode, v, false, nil))
 			}
 		}
 		engine.DetectDetailed(event)

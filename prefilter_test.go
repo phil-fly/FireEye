@@ -24,11 +24,14 @@ func TestACAutomatonScan(t *testing.T) {
 	}
 	hits := map[string]int{}
 	var mu sync.Mutex
-	outputs := a.scan([]byte("xxabcdeyyabcxyz"), func(id int32) {
+	outputs, completed := a.scan([]byte("xxabcdeyyabcxyz"), func(id int32) {
 		mu.Lock()
 		hits[[]string{"abc", "bcd", "cde", "abcde", "xyz"}[id]]++
 		mu.Unlock()
-	})
+	}, nil)
+	if !completed {
+		t.Fatal("scan without stop callback must complete")
+	}
 	// xx|abcde|yy|abc|xyz: outputs are abc(2), bcd(1), cde(1), abcde(1), xyz(1)
 	for _, want := range []struct {
 		pat  string
@@ -45,7 +48,7 @@ func TestACAutomatonScan(t *testing.T) {
 	}
 	// no hits
 	hits = map[string]int{}
-	outputs = a.scan([]byte("zzz"), func(id int32) { t.Fatal("unexpected hit") })
+	outputs, _ = a.scan([]byte("zzz"), func(id int32) { t.Fatal("unexpected hit") }, nil)
 	if outputs != 0 {
 		t.Fatalf("expected 0 outputs, got %d", outputs)
 	}
@@ -54,7 +57,7 @@ func TestACAutomatonScan(t *testing.T) {
 func TestACAutomatonDuplicatePatterns(t *testing.T) {
 	a := newACA([][]byte{[]byte("abc"), []byte("abc"), []byte("abc")})
 	counts := map[int32]int{}
-	a.scan([]byte("abcabc"), func(id int32) { counts[id]++ })
+	a.scan([]byte("abcabc"), func(id int32) { counts[id]++ }, nil)
 	if len(counts) != 1 || counts[0] != 2 {
 		t.Fatalf("dedup failed: %v", counts)
 	}
@@ -68,47 +71,47 @@ func equivalenceEvents() map[string]map[string]string {
 	return map[string]map[string]string{
 		"sql-scan": {
 			"Method": "GET", "Path": "/index.php",
-			"URI": "http://192.168.65.3:18091/index.php",
+			"URI":      "http://192.168.65.3:18091/index.php",
 			"RawQuery": "id=1%20union%20select%201,2,3--",
 		},
 		"wp-exploit": {
 			"Method": "GET", "Path": "/wp-admin/admin-post.php",
-			"URI": "http://192.168.65.3:18091/wp-admin/admin-post.php",
+			"URI":      "http://192.168.65.3:18091/wp-admin/admin-post.php",
 			"RawQuery": "page=mainwp-setup&step=purchase_extension",
 		},
 		"case-variant": {
 			"Method": "get", "Path": "/WP-ADMIN/admin-post.PHP",
-			"URI": "HTTP://HOST/WP-ADMIN/Admin-Post.php",
+			"URI":      "HTTP://HOST/WP-ADMIN/Admin-Post.php",
 			"RawQuery": "ACTION=MEMBERHERO_SEND_FORM&_memberhero_hook=x",
 		},
 		"order-swapped": { // literals present but in impossible order
 			"Method": "GET", "Path": "/",
-			"URI": "http://h/x",
+			"URI":      "http://h/x",
 			"RawQuery": "b=a&action=zzz&url=yyy",
 		},
 		"unicode-confusable": {
 			"Method": "GET", "Path": "/index.php",
-			"URI": "http://h/\u0130stanbul", // İ folds to i under (?i)
-			"RawQuery": "q=\u017Fabc",       // ſ does NOT fold to s
+			"URI":      "http://h/\u0130stanbul", // İ folds to i under (?i)
+			"RawQuery": "q=\u017Fabc",            // ſ does NOT fold to s
 		},
 		"kelvin": {
 			"Method": "GET", "Path": "/",
-			"URI": "http://h/k",
+			"URI":      "http://h/k",
 			"RawQuery": "q=ab\u212Ac", // Kelvin sign folds to k
 		},
 		"fullwidth": {
 			"Method": "GET", "Path": "/",
-			"URI": "http://h/ＡＢＣ",
+			"URI":      "http://h/ＡＢＣ",
 			"RawQuery": "q=ＡＢＣ",
 		},
 		"invalid-utf8": {
 			"Method": "GET", "Path": "/x",
-			"URI":     "http://h/x",
+			"URI":      "http://h/x",
 			"RawQuery": string([]byte{'q', '=', 0xff, 'u', 'n', 'i', 'o', 'n'}),
 		},
 		"ufffd-literal": {
 			"Method": "GET", "Path": "/",
-			"URI":     "http://h/x",
+			"URI":      "http://h/x",
 			"RawQuery": string([]byte{0xff}) + "\uFFFD\uFFFDabc",
 		},
 		"empty-values": {
@@ -117,17 +120,17 @@ func equivalenceEvents() map[string]map[string]string {
 		},
 		"long-repeat": {
 			"Method": "GET", "Path": "/",
-			"URI":     "http://h/" + strings.Repeat("abcdefgh", 40),
+			"URI":      "http://h/" + strings.Repeat("abcdefgh", 40),
 			"RawQuery": "q=" + strings.Repeat("a", 300),
 		},
 		"folded-length-grow": { // P0-1: ToLower grows UTF-8 bytes 2->3 (U+023A -> U+2C65)
 			"Method": "GET", "Path": "/",
-			"URI":     "http://h/x",
+			"URI":      "http://h/x",
 			"RawQuery": "q=ȺxȺ",
 		},
 		"folded-length-shrink": { // P0-1: ToLower shrinks UTF-8 bytes 2->1 (U+0130 -> 'i')
 			"Method": "GET", "Path": "/",
-			"URI":     "http://h/x",
+			"URI":      "http://h/x",
 			"RawQuery": "q=İxİ",
 		},
 	}
@@ -143,7 +146,7 @@ func engineForEquivalence(tb testing.TB) *Engine {
 			"RawQuery": {Type: MatchRegexp, Values: []any{`(?i)(?=.*(?:^|[?&])action=[^&]+(?:&|$))(?=.*(?:^|[?&])url=[^&]+(?:&|$)).*`}},
 		}}}},
 		{ID: "r-and-1", RequireAll: true, Groups: []RuleGroup{{Logic: GroupLogicAND, Rules: map[string]Rule{
-			"Method":  {Type: MatchRegexp, Values: []any{`^(GET|POST)$`}},
+			"Method":   {Type: MatchRegexp, Values: []any{`^(GET|POST)$`}},
 			"RawQuery": {Type: MatchRegexp, Values: []any{`(?i)union[^&]*select`}},
 		}}}},
 		{ID: "r-compound", Groups: []RuleGroup{{Logic: GroupLogicOR, Rules: map[string]Rule{
@@ -309,11 +312,11 @@ func TestPrefilterInvalidUTF8FallsBack(t *testing.T) {
 	if fp == nil {
 		t.Fatal("RawQuery fieldNode must have a prefilter for this test")
 	}
-	if scan := engine.scanFieldPrefilter(fp, invalid); scan != nil {
+	if scan := engine.scanFieldPrefilter(fp, invalid, nil); scan != nil {
 		t.Fatal("invalid UTF-8 must bypass AC entirely (scan == nil)")
 	}
 	// Sanity: a valid value does scan.
-	if scan := engine.scanFieldPrefilter(fp, "q=union"); scan == nil {
+	if scan := engine.scanFieldPrefilter(fp, "q=union", nil); scan == nil {
 		t.Fatal("valid UTF-8 value must produce a scan")
 	}
 

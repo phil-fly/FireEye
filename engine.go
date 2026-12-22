@@ -56,13 +56,20 @@ func (t *Engine) ResetMatchCache() {
 }
 
 // prefilterMetrics are the phase-2 observation counters (task 4.7). All are
-// monotonic since engine creation and safe for concurrent use.
+// monotonic since engine creation and safe for concurrent use. Metric
+// scopes follow review round-2 P2-1: originalRegexEligibleCount is the
+// denominator of the full reduction rate R (it includes unextractable,
+// no-literal and fallback-path regexes that totalRegexChecks excludes).
 type prefilterMetrics struct {
-	acOutputCount        atomic.Int64 // automaton raw output events
-	uniqueLiteralHitCount atomic.Int64 // distinct leaf-presence facts set
-	uniqueCandidateCount atomic.Int64 // regexNodes that must execute after cond eval
-	acExcludedCount      atomic.Int64 // regexNodes skipped by cond=false
-	totalRegexChecks     atomic.Int64 // regexNodes consulted while AC active
+	acOutputCount              atomic.Int64 // automaton raw output events
+	uniqueLiteralHitCount      atomic.Int64 // distinct leaf-presence facts set
+	uniqueCandidateCount       atomic.Int64 // regexNodes that must execute after cond eval
+	acExcludedCount            atomic.Int64 // regexNodes skipped by cond=false
+	totalRegexChecks           atomic.Int64 // regexNodes consulted with a usable AC condition (prefilterable)
+	originalRegexEligibleCount atomic.Int64 // regex conditions the original path would execute (all matchRegexPrefiltered calls)
+	regexExecutedCount         atomic.Int64 // regex conditions that actually entered regexp2
+	regexExecutedNanos         atomic.Int64 // cumulative time spent inside regexp2 on the indexed path
+	acScanNanos                atomic.Int64 // cumulative time spent inside AC automaton scans
 }
 
 // PrefilterStats returns a snapshot of the AC prefilter counters.
@@ -71,18 +78,29 @@ type PrefilterStats struct {
 	UniqueLiteralHitCount int64 `json:"unique_literal_hit_count"`
 	UniqueCandidateCount  int64 `json:"unique_candidate_count"`
 	ACExcludedCount       int64 `json:"ac_excluded_count"`
-	TotalRegexChecks      int64 `json:"total_regex_checks"`
-	Enabled               bool  `json:"enabled"`
+	// TotalRegexChecks counts regex conditions with a usable compiled AC
+	// condition (prefilterable opportunities). Use OriginalRegexEligibleCount
+	// as the denominator of the full reduction rate.
+	TotalRegexChecks           int64 `json:"total_regex_checks"`
+	OriginalRegexEligibleCount int64 `json:"original_regex_eligible_count"`
+	RegexExecutedCount         int64 `json:"regex_executed_count"`
+	RegexExecutedNanos         int64 `json:"regex_executed_nanos"`
+	ACScanNanos                int64 `json:"ac_scan_nanos"`
+	Enabled                    bool  `json:"enabled"`
 }
 
 func (t *Engine) PrefilterStats() PrefilterStats {
 	return PrefilterStats{
-		ACOutputCount:         t.pfMetrics.acOutputCount.Load(),
-		UniqueLiteralHitCount: t.pfMetrics.uniqueLiteralHitCount.Load(),
-		UniqueCandidateCount:  t.pfMetrics.uniqueCandidateCount.Load(),
-		ACExcludedCount:       t.pfMetrics.acExcludedCount.Load(),
-		TotalRegexChecks:      t.pfMetrics.totalRegexChecks.Load(),
-		Enabled:               t.prefilterOn.Load(),
+		ACOutputCount:              t.pfMetrics.acOutputCount.Load(),
+		UniqueLiteralHitCount:      t.pfMetrics.uniqueLiteralHitCount.Load(),
+		UniqueCandidateCount:       t.pfMetrics.uniqueCandidateCount.Load(),
+		ACExcludedCount:            t.pfMetrics.acExcludedCount.Load(),
+		TotalRegexChecks:           t.pfMetrics.totalRegexChecks.Load(),
+		OriginalRegexEligibleCount: t.pfMetrics.originalRegexEligibleCount.Load(),
+		RegexExecutedCount:         t.pfMetrics.regexExecutedCount.Load(),
+		RegexExecutedNanos:         t.pfMetrics.regexExecutedNanos.Load(),
+		ACScanNanos:                t.pfMetrics.acScanNanos.Load(),
+		Enabled:                    t.prefilterOn.Load(),
 	}
 }
 

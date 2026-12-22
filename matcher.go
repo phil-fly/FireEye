@@ -22,8 +22,14 @@ func scanRuleMatches(pattern Rule, fieldValue string, sensitivityMode bool) bool
 // Entries are deduplicated per (rule, group, condition) so multiple indexed
 // conditions of one group that resolve to the same event field (compound
 // field keys such as "Path|URI" and "Path|RawQuery") stay distinct.
-func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string, sensitivityMode bool) []rulePriorityPair {
+func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string, sensitivityMode bool, ex *matchExecution) []rulePriorityPair {
 	if fieldNode == nil {
+		return nil
+	}
+	if ex.exhausted() {
+		// Budget covers the candidate collection itself (review round-2
+		// P1-4): an exhausted run collects nothing new. The caller flags
+		// the run incomplete at its own field-loop check.
 		return nil
 	}
 
@@ -50,6 +56,13 @@ func (tm *Engine) collectFieldCandidates(fieldNode *fieldNode, fieldValue string
 	}
 
 	for _, entry := range fieldNode.scanRules {
+		if ex.exhausted() {
+			// Stop the scan-rule traversal mid-way once the deadline has
+			// passed (review round-2 P1-4): unevaluated scan rules stay
+			// unknown, so the run must be flagged incomplete.
+			ex.markIncomplete()
+			return candidates
+		}
 		if !scanRuleMatches(entry.pattern, fieldValue, sensitivityMode) {
 			continue
 		}
@@ -145,15 +158,19 @@ func (tm *Engine) evaluatePendingRegex(event map[string]string, tree *ruleTree, 
 			}
 			// Phase-2 AC prefilter: one scan per (fieldNode, value) produces
 			// request-local literal presence facts; scan == nil means AC is
-			// skipped and every regex takes the original path.
+			// skipped or was aborted past the deadline and every regex takes
+			// the original path.
 			fp := fieldNode.prefilter
 			var scan *fieldScan
 			if fp != nil {
-				scan = tm.scanFieldPrefilter(fp, fieldValue)
+				scan = tm.scanFieldPrefilter(fp, fieldValue, ex)
 				if ex.exhausted() {
-					// The AC scan itself overran the budget: report
-					// honestly incomplete (review P1-5).
-					ex.markIncomplete()
+					// The AC scan overran or was aborted past the deadline
+					// (review round-2 P1-4): do not walk this field's regex
+					// rules at all — each would only be budget-skipped.
+					// scanFieldPrefilter has already flagged the run
+					// incomplete (an aborted scan's facts are discarded).
+					break
 				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
@@ -299,12 +316,13 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 			fp := fieldNode.prefilter
 			var scan *fieldScan
 			if fp != nil {
-				scan = tm.scanFieldPrefilter(fp, fieldValue)
+				scan = tm.scanFieldPrefilter(fp, fieldValue, ex)
 				if ex.exhausted() {
-					// The AC scan itself overran the budget (large field or
-					// large automaton): report honestly incomplete instead
-					// of trusting an overrun run.
+					// The AC scan overran or was aborted past the deadline
+					// (review round-2 P1-4): stop this field's regex
+					// processing; remaining fields stay unprocessed.
 					ex.markIncomplete()
+					break
 				}
 			}
 			for idx, regexNode := range fieldNode.regexRules {
@@ -365,8 +383,19 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 		// (legacy behaviour, cheapest for small rule sets).
 		for _, candidate := range tm.collectDirectCandidates(event, tree, primaryFields, sensitivityMode, ex) {
 			if ex.exhausted() {
+				// Budget exhausted (review round-2 P1-1): index-proven
+				// candidates are kept — candidate.guaranteed means the
+				// indexed conditions alone confirm the hit, so returning it
+				// starts no regex work. Verification-needing candidates
+				// must not start new regex executions; they stay unknown.
+				// Keep scanning (cheap, no regex) for a later proven one.
 				ex.markIncomplete()
-				break
+				if candidate.guaranteed && candidate.rule.Enabled {
+					matchAttemptCount++
+					tree.updateHitCount(candidate.ruleID)
+					return *candidate.rule, true, matchAttemptCount, ex
+				}
+				continue
 			}
 			if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
 				continue
@@ -375,35 +404,56 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 			matchAttemptCount++
 			if candidate.rule.matchEx(event, sensitivityMode, ex) == triTrue {
 				tree.updateHitCount(candidate.ruleID)
-				tree.ruleCache.Store(cacheKey, *candidate.rule)
+				if !ex.incomplete {
+					// Never cache an incomplete result as a normal hit
+					// (review round-2 P1-2): a later cache hit would drop
+					// the Incomplete flag and permanently bypass rules that
+					// timed out during the first evaluation.
+					tree.ruleCache.Store(cacheKey, *candidate.rule)
+				}
 				return *candidate.rule, true, matchAttemptCount, ex
 			}
 		}
 		return ThreatRule{}, false, matchAttemptCount, ex
 	}
 
-	entries := tm.collectIndexedEntriesWithSensitivity(event, tree, primaryFields, sensitivityMode)
+	entries := tm.collectIndexedEntriesWithSensitivity(event, tree, primaryFields, sensitivityMode, ex)
 	aggregates := aggregateFreeCandidates(entries)
 	tm.evaluatePendingRegex(event, tree, primaryFields, aggregates, ex)
 	candidates := candidatesFromProgress(aggregates)
 	for _, candidate := range candidates {
-		if ex.exhausted() {
-			ex.markIncomplete()
-			break
-		}
-		matchAttemptCount++
 		if candidate.guaranteed && candidate.rule.Enabled {
+			// Index-proven hits survive budget exhaustion (review round-2
+			// P1-1, task-book 5.4): candidate.guaranteed means the indexed
+			// conditions alone confirm the hit, so returning it starts no
+			// regex work and is safe even after the deadline. Whatever
+			// truncated the rest of the run keeps its Incomplete flag.
+			matchAttemptCount++
 			tree.updateHitCount(candidate.ruleID)
-			tree.ruleCache.Store(cacheKey, *candidate.rule)
+			if !ex.incomplete {
+				tree.ruleCache.Store(cacheKey, *candidate.rule)
+			}
 			return *candidate.rule, true, matchAttemptCount, ex
 		}
+		if ex.exhausted() {
+			// Budget exhausted: verification-needing candidates must not
+			// start new regex executions; they stay unknown and the run is
+			// flagged incomplete. Already-proven candidates were returned
+			// above. Keep scanning (cheap, no regex) for a later
+			// index-proven candidate.
+			ex.markIncomplete()
+			continue
+		}
+		matchAttemptCount++
 		if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
 			matchAttemptCount--
 			continue
 		}
 		if candidate.rule.matchEx(event, sensitivityMode, ex) == triTrue {
 			tree.updateHitCount(candidate.ruleID)
-			tree.ruleCache.Store(cacheKey, *candidate.rule)
+			if !ex.incomplete {
+				tree.ruleCache.Store(cacheKey, *candidate.rule)
+			}
 			return *candidate.rule, true, matchAttemptCount, ex
 		}
 	}
@@ -414,12 +464,18 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 // collectIndexedEntries gathers indexed candidate entries for every primary
 // field present in the event, then appends the default bucket entries.
 func (tm *Engine) collectIndexedEntries(event map[string]string, tree *ruleTree, primaryFields []string) []rulePriorityPair {
-	return tm.collectIndexedEntriesWithSensitivity(event, tree, primaryFields, false)
+	return tm.collectIndexedEntriesWithSensitivity(event, tree, primaryFields, false, nil)
 }
 
-func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, tree *ruleTree, primaryFields []string, sensitivityMode bool) []rulePriorityPair {
+func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, tree *ruleTree, primaryFields []string, sensitivityMode bool, ex *matchExecution) []rulePriorityPair {
 	var entries []rulePriorityPair
 	for _, fieldName := range primaryFields {
+		if ex.exhausted() {
+			// Budget covers indexed entry collection too (review round-2
+			// P1-4): remaining fields stay uncollected and unknown.
+			ex.markIncomplete()
+			break
+		}
 		fieldNode, nodeExists := tree.fieldNodes[fieldName]
 		if !nodeExists {
 			continue
@@ -434,13 +490,17 @@ func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, 
 			if sourceField == "" {
 				continue
 			}
+			if ex.exhausted() {
+				ex.markIncomplete()
+				break
+			}
 
 			fieldValue, fieldExists := event[sourceField]
 			if !fieldExists || fieldValue == "" {
 				continue
 			}
 
-			entries = append(entries, tm.collectFieldCandidates(fieldNode, fieldValue, sensitivityMode)...)
+			entries = append(entries, tm.collectFieldCandidates(fieldNode, fieldValue, sensitivityMode, ex)...)
 		}
 	}
 	entries = append(entries, tree.defaultRulePairs...)
@@ -460,7 +520,7 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 		// Simple trees verify collected candidates directly (see matchTree).
 		candidates = tm.collectDirectCandidates(event, tree, state.primaryFields, sensitivityMode, ex)
 	} else {
-		entries := tm.collectIndexedEntriesWithSensitivity(event, tree, state.primaryFields, sensitivityMode)
+		entries := tm.collectIndexedEntriesWithSensitivity(event, tree, state.primaryFields, sensitivityMode, ex)
 		aggregates := aggregateFreeCandidates(entries)
 		tm.evaluatePendingRegex(event, tree, state.primaryFields, aggregates, ex)
 		candidates = candidatesFromProgress(aggregates)
@@ -478,12 +538,11 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 	totalMatches := 0
 	attemptedRules := 0
 	for _, candidate := range candidates {
-		if ex.exhausted() {
-			ex.markIncomplete()
-			break
-		}
-		attemptedRules++
 		if candidate.guaranteed && candidate.rule.Enabled {
+			// Index-proven hits survive budget exhaustion (review round-2
+			// P1-1): returning them starts no regex work, so already
+			// determined results are kept even past the deadline.
+			attemptedRules++
 			tree.updateHitCount(candidate.ruleID)
 			totalMatches++
 			if maxMatches < 1 || len(matched) < maxMatches {
@@ -491,6 +550,15 @@ func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMat
 			}
 			continue
 		}
+		if ex.exhausted() {
+			// Budget exhausted: verification-needing candidates must not
+			// start new regex executions; they stay unknown and the run is
+			// flagged incomplete. Already-proven candidates were kept above
+			// (review round-2 P1-1, task-book 5.4).
+			ex.markIncomplete()
+			continue
+		}
+		attemptedRules++
 		if !tm.checkRequiredFields(candidate.rule, existingFields) {
 			attemptedRules--
 			continue

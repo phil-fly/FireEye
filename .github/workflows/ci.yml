@@ -26,6 +26,9 @@ jobs:
       - name: Race tests
         run: go test -race ./...
 
+      - name: Prefilter equivalence gate (must never skip)
+        run: go test -run 'TestCICorpus' -v -count=1 .
+
       - name: Static analysis
         run: go vet ./...
 

@@ -84,9 +84,11 @@ func isMatchTimeoutError(err error) bool {
 // (skippedRegexCount++ and the result is marked incomplete). Therefore every
 // regex that does start has MatchTimeout <= remaining-at-start, which bounds
 // the total deadline overshoot by the MatchTimeout of the last started regex
-// (100ms with the engine's default configuration). Shared regexp2 instances
-// are never mutated (task-book 5.3): their runner cache makes copying unsafe,
-// so no per-call timeout clamping is attempted.
+// (100ms with the engine's default configuration) plus at most one
+// acScanDeadlineCheckInterval chunk of AC scan processing per scan
+// (review round-2 P1-4: the automaton polls the deadline periodically).
+// Shared regexp2 instances are never mutated (task-book 5.3): their runner
+// cache makes copying unsafe, so no per-call timeout clamping is attempted.
 func (tm *Engine) matchRegexBudgeted(ex *matchExecution, re *regexp2.Regexp, value string) (bool, error) {
 	if ex != nil {
 		if ex.exhausted() || re.MatchTimeout > ex.remaining() {
@@ -95,8 +97,14 @@ func (tm *Engine) matchRegexBudgeted(ex *matchExecution, re *regexp2.Regexp, val
 			return false, errBudgetExhausted
 		}
 	}
+	// Metric scope (review round-2 P2-1): count every regex condition that
+	// actually entered regexp2 on the indexed (prefilter-influenced) path.
+	tm.pfMetrics.regexExecutedCount.Add(1)
+	start := time.Now()
 	matched, err := re.MatchString(value)
+	tm.pfMetrics.regexExecutedNanos.Add(int64(time.Since(start)))
 	if ex != nil {
+		tm.pfMetrics.regexExecutedCount.Add(1)
 		if err != nil {
 			if isMatchTimeoutError(err) {
 				ex.timeoutRegexCount++

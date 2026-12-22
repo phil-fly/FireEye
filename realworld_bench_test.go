@@ -38,11 +38,16 @@ type benchLibraryItem struct {
 	} `json:"groups"`
 }
 
-func loadRealworldRules(t testing.TB) []ThreatRule {
+// loadRealworldRulesOptional reads the local real-corpus fixture without
+// skipping (review round-2 P1-3): tests that must run regardless of the
+// fixture call this and decide on ok themselves. Only tests whose entire
+// purpose is the real corpus may use the skipping loadRealworldRules.
+func loadRealworldRulesOptional(t testing.TB) ([]ThreatRule, bool) {
 	t.Helper()
 	raw, err := os.ReadFile(realworldBenchFixturePath)
 	if err != nil {
-		t.Skipf("fixture %s not available: %v", realworldBenchFixturePath, err)
+		t.Logf("real-corpus fixture %s not available: %v", realworldBenchFixturePath, err)
+		return nil, false
 	}
 	var items []benchLibraryItem
 	if err := json.Unmarshal(raw, &items); err != nil {
@@ -69,6 +74,18 @@ func loadRealworldRules(t testing.TB) []ThreatRule {
 			EventType:  item.EventType,
 			Groups:     groups,
 		})
+	}
+	return rules, true
+}
+
+// loadRealworldRules loads the real-corpus fixture and skips the test when
+// it is absent. NEVER use it to gate tests that must also run in CI —
+// Skipf ends the test outright (review round-2 P1-3).
+func loadRealworldRules(t testing.TB) []ThreatRule {
+	t.Helper()
+	rules, ok := loadRealworldRulesOptional(t)
+	if !ok {
+		t.Skipf("fixture %s not available", realworldBenchFixturePath)
 	}
 	return rules
 }

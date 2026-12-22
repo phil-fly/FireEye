@@ -312,7 +312,7 @@ go test . -bench "BenchmarkRealworldDetect" -benchtime 2s -run XXX       # on/of
 
 BenchmarkRealworldDetectCold（`go test -bench BenchmarkRealworldDetectCold`）：wp-exploit 3.91ms(off)→506µs(on) 7.7×；nuclei-noise 4.88ms→509µs 9.6×；wp-probe 3.93ms→468µs 8.4×；sql-scan 3.21ms→583µs 5.5×。缓存命中路径 hit_off ≈ hit_on（4-5µs，AC 不影响缓存路径）——此前报告的提速数字在冷测量下成立，非缓存污染产物。
 
-R = 99.7%（excluded 1,429,200 / checks 1,433,400，11 事件 × 300 样本）。
+R 口径修正（第二轮审查 P2-1）：上式的分母 checks（1,433,400）是 **有可用 AC 条件（prefilterable）的正则评估次数**，不含提取失败、no_literal、无可用条件与非法 UTF-8 回退路径的正则。新增指标后：`R_full = ACExcludedCount / OriginalRegexEligibleCount`（全量执行削减率）、`C_coverage = TotalRegexChecks / OriginalRegexEligibleCount`（预筛覆盖率）、`RegexExecutedCount`（实际进入 regexp2 次数）。§5 的预估削减率口径为全量分母，两者不可混用；修正基准数据的全量口径数值见 §23。
 
 ## 22. 未处理项与说明
 
@@ -321,3 +321,65 @@ R = 99.7%（excluded 1,429,200 / checks 1,433,400，11 事件 × 300 样本）�
 - 其他错误（非超时 match error）的引擎级负向测试无法确定性构造（regexp2 v1.11.4 无可注入错误源），由 triState 单元路径与超时路径同一返回分支保证，`TestMatchExecutionClassification` 钉死分类。
 
 验证：`go test ./...` 全绿；`go test -race . ./acextract/` 0 竞争；`go vet ./...` 干净。
+
+## 23. 第二轮审查修复（P1-1 至 P1-4、P2-1）
+
+审查基线：PR #2 第二轮（head 892cc598）。四项 P1 阻断问题全部修复，P2-1 统计口径落地；P2-2 的 R_t / p95/p99 / CPU/RSS 交付见 §24。
+
+### P1-1 预算耗尽不再丢弃已确定命中
+
+`matcher.go` matchTree 直连/分组两条候选循环与 matchAll 候选循环统一重排：`candidate.guaranteed`（索引证据单独即可确认命中的候选）的判定移到预算检查之前——预算耗尽后仍返回已证明命中，仅阻止需要正则验证的候选启动新正则，整体保持 `Incomplete=true`。DetectAllDetailed 同步受益（共享 matchAll 循环）。回归：`TestBudgetExhaustionKeepsDeterminedHit`（直连）、`...Grouped`（双条件 AND 组强制分组路径）、`...All`（matchAll），均断言 `Matched=true && Incomplete=true && RuleID=已证明规则`。
+
+### P1-2 不完整结果不进正向缓存
+
+matchTree 三处 `ruleCache.Store` 均增加 `!ex.incomplete` 守卫：任何被标记 Incomplete 的执行（含 guaranteed 命中但前序字段被截断的情形）不写入正向缓存，后续相同事件重新完整评估，而不是从缓存拿到被抹掉 Incomplete 标记的"完整"结果。回归：`TestIncompleteResultNeverCached`（黑盒断言第二次检测结果 Incomplete 与首次一致 + 白盒断言缓存为空）。
+
+### P1-3 CI 等价性门禁不再有跳过路径
+
+`loadRealworldRules` 拆分：新增 `loadRealworldRulesOptional`（fixture 缺失时返回 ok=false，不 Skipf）；`TestCICorpusPrefilterEquivalence` 改为 committed 语料（220 条）无条件先行，真实语料 fixture 仅作为本地增强可选追加，跳过路径彻底移除。CI workflow 新增显式步骤 `go test -run 'TestCICorpus' -v -count=1 .`，使等价性测试在 CI 日志中可见、可验证真实执行。回归：`TestCICorpusEquivalenceGateDoesNotSkip`（子测试中调用 optional loader，若存在残留 Skipf 会显式失败）。
+
+### P1-4 AC 扫描可被预算中断
+
+`acAutomaton.scan` 增加 `stop` 回调：每 4096 字节（`acScanDeadlineCheckInterval`）轮询执行 deadline，超时立即中止并返回 `completed=false`。`scanFieldPrefilter` 接收 `ex`，扫描中止时：丢弃不完整的 present bitmap（绝不参与排除判定）→ 标记 `Incomplete` → 返回 nil 使该字段全部正则走原路径（由预算跳过）。调用侧（evaluatePendingRegex / collectDirectCandidates）扫描后若 deadline 已过则直接停止本字段 regexRules 遍历。同时补齐：`collectIndexedEntriesWithSensitivity` 按 primaryField/sourceField 检查预算、`collectFieldCandidates` 扫描规则遍历中途检查预算。预算契约注释同步修正：超冲上界 = 最后启动正则的 MatchTimeout + 每次扫描至多一个 4KiB 轮询间隔的处理时间。回归：`TestACScanStopCallbackAborts`（自动机契约）、`TestScanFieldPrefilterDiscardsAbortedBitmap`（bitmap 丢弃 + incomplete 标记，确定性白盒）、`TestGlobalBudgetInterruptsHugeACScan`（64MB 场景契约断言）。
+
+### P2-1 全量分母统计
+
+`prefilterMetrics` 新增 `originalRegexEligibleCount`（matchRegexPrefiltered 每次调用计数，即原始路径本应执行的正则条件次数）与 `regexExecutedCount`（matchRegexBudgeted 实际启动正则计数）；`PrefilterStats` 暴露 `OriginalRegexEligibleCount`、`RegexExecutedCount`，`TotalRegexChecks` 明确为 prefilterable 口径。派生：`R_full = ACExcluded / OriginalEligible`、`C_coverage = TotalRegexChecks / OriginalEligible`。回归：`TestPrefilterStatsFullDenominator`（不变式 excluded ≤ prefilterable ≤ eligible，executed ≤ eligible−excluded）。
+
+### 验证
+
+`go test ./... -count=1` 全绿（含 220 条 committed 语料 + 本地 2303 条真实语料等价性）；`go test -race .` 0 竞争；`go vet ./...` 干净。全部新回归以 `-count=3` 重复运行稳定。
+
+## 24. 阶段三性能验收数据（第二轮审查 P2-2 交付）
+
+测量工具：`perf_acceptance_test.go`（本地验收工具，fixture 缺失时跳过；CI 门禁仍是 committed 语料等价性测试）。条件：真实语料 2303 条规则、4 事件 × 300 次缓存冷迭代（ResetMatchCache 在计时段外）、AC on/off 双引擎隔离。测量代码：macOS darwin/arm64，Go 1.26.1。
+
+### 逐事件延迟分位数（缓存冷）
+
+| 事件 | off p50 | on p50 | 提升 | off p95 | on p95 | off p99 | on p99 |
+|---|---|---|---|---|---|---|---|
+| wp-exploit | 3,679 µs | 425 µs | 8.7× | 3,933 | 884 | 4,942 | 1,562 |
+| nuclei-noise | 4,560 µs | 436 µs | 10.5× | 4,817 | 906 | 5,660 | 1,512 |
+| sql-scan | 3,188 µs | 520 µs | 6.1× | 3,873 | 974 | 5,144 | 1,617 |
+| wp-probe | 3,850 µs | 410 µs | 9.4× | 4,190 | 882 | 5,373 | 1,711 |
+
+### 削减率（两种口径）
+
+| 指标 | 数值 | 口径 |
+|---|---|---|
+| R_t（正则耗时加权削减率） | **99.9%** | regex 耗时 10,749,766 µs (off) → 15,979 µs (on)；由新增 `RegexExecutedNanos` 计数器（matchRegexBudgeted 内包裹 `re.MatchString`）直接测得 |
+| R_full（全量执行削减率） | **99.6%** | excluded 407,100 / original_eligible 408,600 |
+| C_coverage（预筛覆盖率，规则口径=执行口径） | **100.0%** | prefilterable 408,600 / eligible 408,600（本语料无不可预筛正则；口径仍按 eligible 分母独立统计） |
+| R_partial（prefilterable 内削减率，旧口径） | 99.7% | excluded / prefilterable —— 与 §21 数值口径一致 |
+
+### AC 扫描成本与资源占用
+
+- AC 扫描总耗时 7,214 µs（1,200 次检测摊销 ≈ 6 µs/次），为 on 路径 regex 耗时的 45.1%（on 路径 regex 已被压缩到 16 ms，AC 成本占比显得高，绝对值可忽略）。
+- CPU（getrusage user+sys）：工作负载全程 6.66 s（含 off 引擎的全部正则开销；off 单侧占绝对多数）。
+- RSS 代理（runtime Sys）：76.9 MB → 93.2 MB（含双引擎、2303 条规则索引与自动机）。
+- 自动机内存：37,484 状态、4,723 输出条目、估算 4.6 MB，分布在 5 个 fieldNode 索引（估算公式：每状态 fail 4B + out 头 24B + map 头 ~50B + 每转移项 ~50B）。
+
+### 已完成收益与未完成性能工程项（明确区分）
+
+- 已完成：R_t 99.9%、R_full 99.6%、缓存冷 p50 提升 6.1–10.5×、AC 扫描摊销 ~6 µs/次、自动机常驻 ~4.6 MB、预算可中断扫描（P1-4）。
+- 未完成（后续优化，不影响无损证明与结果契约）：AC failure 链 output-link 优化（四.4）；4.9 综合启用阈值成本模型；output 链遍历放大场景的长尾 p99 优化。

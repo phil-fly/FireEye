@@ -244,8 +244,17 @@ Runtime controls:
 engine.SetPrefilterEnabled(false) // full fallback to the original path
 stats := engine.PrefilterStats()  // ACOutputCount, UniqueLiteralHitCount,
                                   // UniqueCandidateCount, ACExcludedCount,
-                                  // TotalRegexChecks
+                                  // TotalRegexChecks (prefilterable),
+                                  // OriginalRegexEligibleCount, RegexExecutedCount
 ```
+
+Metric scopes (important for reduction-rate math): `TotalRegexChecks` counts
+only regex conditions with a usable compiled AC condition (prefilterable
+opportunities). `OriginalRegexEligibleCount` counts every regex condition the
+original path would have executed — including unextractable, no-literal and
+fallback regexes — and is the correct denominator for the full reduction
+rate `R = ACExcludedCount / OriginalRegexEligibleCount`; `RegexExecutedCount`
+counts regexes that actually entered regexp2 on the indexed path.
 
 Note: an AC-excluded regex is not executed, so it cannot emit its per-regex
 match-timeout observation. Match results are unaffected.
@@ -263,14 +272,21 @@ engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
   never started; regexes already started may run up to their own
   `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
   The budget also covers field processing and AC scanning: once the
-  deadline has passed, remaining fields are not processed and the AC scan
-  itself cannot silently overrun.
+  deadline has passed, remaining fields are not processed, the AC scan
+  polls the deadline every 4 KiB of input and aborts promptly, and an
+  aborted scan's partial literal-presence bitmap is **discarded** — it can
+  never be used to prove a literal absent.
 - When the budget runs out, remaining regex conditions stay **unknown**: the
   result is flagged `Incomplete` and must never be counted as a confirmed
-  miss. Already-determined matches are kept. The counters distinguish the
+  miss. Already-determined matches are kept: candidates proven by their
+  index evidence alone (`guaranteed`) are returned even past the deadline,
+  because returning them starts no regex work. The counters distinguish the
   causes: `TimeoutCount` (regex RAN and hit its own timeout),
   `SkippedRegexCount` (regex never started, budget too small),
   `OtherErrorCount` (non-timeout match errors).
+- Incomplete results never enter the positive result cache: a detection
+  that returned `Incomplete=true` is re-evaluated on the next identical
+  event instead of being served as a "complete" cached hit.
 - A regex that hits its own single-regex timeout likewise flags
   `Incomplete` — timeouts are never silently folded into a normal miss, a
   timed-out condition can neither confirm a match nor poison an AND group,

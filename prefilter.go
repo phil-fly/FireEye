@@ -1,6 +1,7 @@
 package fireeye
 
 import (
+	"time"
 	"unicode/utf8"
 
 	"github.com/phil-fly/FireEye/acextract"
@@ -229,13 +230,26 @@ func newACA(patterns [][]byte) *acAutomaton {
 	return a
 }
 
+// acScanDeadlineCheckInterval bounds how many input bytes the automaton may
+// consume between deadline checks (review round-2 P1-4): a multi-megabyte
+// field with a large automaton cannot pin the scan past the global budget
+// by more than one such chunk of processing.
+const acScanDeadlineCheckInterval = 4096
+
 // scan feeds data through the automaton. onPattern is invoked for every
 // (position, pattern) hit — the raw output count. It must not allocate.
-// Returns the raw output event count.
-func (a *acAutomaton) scan(data []byte, onPattern func(patternID int32)) int64 {
+// stop (may be nil) is consulted every acScanDeadlineCheckInterval bytes;
+// when it returns true the scan aborts immediately and returns
+// completed=false. An aborted scan's partial output MUST be discarded by
+// the caller: absence facts derived from a partial pass are unsound and
+// must never participate in exclusion decisions.
+func (a *acAutomaton) scan(data []byte, onPattern func(patternID int32), stop func() bool) (int64, bool) {
 	var outputs int64
 	cur := int32(0)
 	for i := 0; i < len(data); i++ {
+		if stop != nil && i%acScanDeadlineCheckInterval == 0 && stop() {
+			return outputs, false
+		}
 		b := data[i]
 		for {
 			next, ok := a.trans[cur][b]
@@ -257,7 +271,7 @@ func (a *acAutomaton) scan(data []byte, onPattern func(patternID int32)) int64 {
 			}
 		}
 	}
-	return outputs
+	return outputs, true
 }
 
 // fieldPrefilter is the per-fieldNode AC index. Built inside buildRuleTree,
@@ -362,9 +376,12 @@ type fieldScan struct {
 // literal presence facts. Metrics: ACOutputCount counts raw automaton
 // output events; UniqueLiteralHitCount counts leaf-presence bits newly set.
 // The scan never allocates per output event (facts go straight into the
-// present bitmap). It returns nil only when AC must be skipped entirely
-// (invalid UTF-8 input): all regexes then take the original path.
-func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fieldScan {
+// present bitmap). It returns nil when AC must be skipped entirely
+// (invalid UTF-8 input) or when a scan was aborted past the budget
+// deadline — in the aborted case the partial facts are discarded (they
+// cannot prove absence) and the run is flagged incomplete; every regex of
+// the field then takes the original path (which the budget skips).
+func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *matchExecution) *fieldScan {
 	if fp == nil || !tm.prefilterOn.Load() {
 		return nil
 	}
@@ -383,6 +400,15 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fie
 			}
 		}
 	}
+	// Periodic deadline check during the scan (review round-2 P1-4): the
+	// automaton polls the execution deadline every
+	// acScanDeadlineCheckInterval bytes so a huge field over a large
+	// automaton cannot run unbounded past the global budget.
+	var stop func() bool
+	if ex != nil && ex.budgeted {
+		stop = func() bool { return ex.exhausted() }
+	}
+	aborted := false
 	// Per-automaton length gates (review P0-1): the sensitive automaton
 	// scans the raw bytes, the folded automaton scans the lowered bytes —
 	// and unicode.ToLower does NOT preserve UTF-8 byte length (e.g.
@@ -393,17 +419,38 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fie
 	// automaton actually scans. A gate that skips is still sound: the
 	// pattern cannot be a substring of shorter data.
 	if fp.sensitive != nil && len(fieldValue) >= fp.sensitive.minLen {
-		tm.pfMetrics.acOutputCount.Add(fp.sensitive.scan([]byte(fieldValue), func(id int32) {
+		scanStart := time.Now()
+		outputs, completed := fp.sensitive.scan([]byte(fieldValue), func(id int32) {
 			mark(fp.sensPatLeaves[id])
-		}))
+		}, stop)
+		tm.pfMetrics.acScanNanos.Add(int64(time.Since(scanStart)))
+		tm.pfMetrics.acOutputCount.Add(outputs)
+		if !completed {
+			aborted = true
+		}
 	}
-	if fp.folded != nil {
+	if !aborted && fp.folded != nil {
 		lowered := acextract.LowerInput(fieldValue)
 		if len(lowered) >= fp.folded.minLen {
-			tm.pfMetrics.acOutputCount.Add(fp.folded.scan([]byte(lowered), func(id int32) {
+			scanStart := time.Now()
+			outputs, completed := fp.folded.scan([]byte(lowered), func(id int32) {
 				mark(fp.foldPatLeaves[id])
-			}))
+			}, stop)
+			tm.pfMetrics.acScanNanos.Add(int64(time.Since(scanStart)))
+			tm.pfMetrics.acOutputCount.Add(outputs)
+			if !completed {
+				aborted = true
+			}
 		}
+	}
+	if aborted {
+		// Interrupted-scan safety fallback (review round-2 P1-4): the
+		// present bitmap is incomplete and must NOT be used to prove any
+		// literal absent. Discard it, flag the run incomplete, and return
+		// nil so every remaining regex takes the original path (where the
+		// budget skips it).
+		ex.markIncomplete()
+		return nil
 	}
 	tm.pfMetrics.uniqueLiteralHitCount.Add(uniqueHits)
 	return &fieldScan{present: present}
@@ -413,7 +460,17 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string) *fie
 // evaluatePendingRegex and collectDirectCandidates. An AC exclusion returns
 // (false, nil) — byte-identical to the original regex not matching — so all
 // downstream state transitions are the original ones.
+//
+// Metric scopes (review round-2 P2-1): every call counts as one
+// OriginalRegexEligibleCount — the original path would have executed this
+// regex regardless of prefilterability. Only calls with a usable compiled
+// condition count as PrefilterableRegexCount (TotalRegexChecks). Hence:
+//
+//	R_full    = ACExcludedCount / OriginalRegexEligibleCount   (full reduction rate)
+//	C_coverage = TotalRegexChecks / OriginalRegexEligibleCount (prefilter coverage)
+//	R_partial = ACExcludedCount / TotalRegexChecks             (reduction among prefilterable)
 func (tm *Engine) matchRegexPrefiltered(fp *fieldPrefilter, condIdx int, scan *fieldScan, node *regexNode, fieldValue string, ex *matchExecution) (bool, error) {
+	tm.pfMetrics.originalRegexEligibleCount.Add(1)
 	if fp != nil && scan != nil && condIdx >= 0 && condIdx < len(fp.conds) {
 		cond := fp.conds[condIdx]
 		if cond != nil {
