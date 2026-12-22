@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 
 	"github.com/dlclark/regexp2"
+
+	"github.com/phil-fly/FireEye/acextract"
 )
 
 // ruleTree indexes rules by primary fields.
@@ -28,6 +30,7 @@ type ruleTree struct {
 	// use the direct per-field verification fast path.
 	groupedConditions bool
 	ruleCount         int
+	prefilterFields   int // fieldNodes with an active AC index (stats)
 	hitCounter        *sync.Map
 	ruleCache         *matchResultCache
 }
@@ -41,6 +44,10 @@ type fieldNode struct {
 	valueNodes map[string]*valueNode
 	regexRules []*regexNode
 	scanRules  []scanRuleEntry
+	// prefilter is the phase-2 AC index over regexRules. Built inside
+	// buildRuleTree (before snapshot publication) and immutable afterwards;
+	// nil when nothing is prefilterable or the build failed.
+	prefilter *fieldPrefilter
 }
 
 // scanRuleEntry keeps the original condition pattern so non-exact conditions
@@ -58,6 +65,7 @@ type valueNode struct {
 
 type regexNode struct {
 	regex              *regexp2.Regexp
+	pattern            string // original source pattern (AC extraction input)
 	rule               *ThreatRule
 	ruleID             string
 	priority           Priority
@@ -284,6 +292,7 @@ func (tree *ruleTree) addPatternToField(fieldName, ruleID string, rule *ThreatRu
 
 			fieldNode.regexRules = append(fieldNode.regexRules, &regexNode{
 				regex:              re,
+				pattern:            patternStr,
 				rule:               rule,
 				ruleID:             ruleID,
 				priority:           priority,
@@ -395,6 +404,17 @@ func buildRuleTree(primaryFields []string, priorityRuleCaches []*priorityRuleCac
 	}
 
 	tree.sortAllRules()
+
+	// Build the phase-2 AC prefilter indexes after sorting: the conds array
+	// is indexed by position in fieldNode.regexRules, which is the runtime
+	// iteration order (task 4.2: candidates follow the original order).
+	// Failures inside degrade per-fieldNode to full regex execution.
+	extractCache := make(map[string]acextract.Result)
+	for _, fieldNode := range tree.fieldNodes {
+		if fieldNode.prefilter = buildFieldPrefilter(fieldNode.regexRules, extractCache); fieldNode.prefilter != nil {
+			tree.prefilterFields++
+		}
+	}
 
 	return tree
 }

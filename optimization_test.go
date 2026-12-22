@@ -20,10 +20,10 @@ func TestScanRulePrefilterRequiresMatch(t *testing.T) {
 	if pathNode == nil {
 		t.Fatal("Path field node not built")
 	}
-	if got := len(engine.collectFieldCandidates(pathNode, "/index.html", false)); got != 0 {
+	if got := len(engine.collectFieldCandidates(pathNode, "/index.html", false, nil)); got != 0 {
 		t.Fatalf("unmatched Path scan rule produced %d candidates, want 0", got)
 	}
-	if got := len(engine.collectFieldCandidates(pathNode, "/.env", false)); got != 1 {
+	if got := len(engine.collectFieldCandidates(pathNode, "/.env", false, nil)); got != 1 {
 		t.Fatalf("matched Path scan rule produced %d candidates, want 1", got)
 	}
 	mustNotMatch(t, engine, map[string]string{"Method": "GET", "Path": "/index.html"})
@@ -94,14 +94,14 @@ func TestSensitivityScanRuleHonorsMode(t *testing.T) {
 	}}
 	engine := newGroupTestEngine(t, rules)
 	other := map[string]string{"Method": "GET", "Path": "/public"}
-	if _, hit, _ := engine.matchTree(other, false); hit {
+	if _, hit, _, _ := engine.matchTree(other, false); hit {
 		t.Fatal("sensitivity rule matched non-matching value with presence mode disabled")
 	}
-	if _, hit, _ := engine.matchTree(other, true); !hit {
+	if _, hit, _, _ := engine.matchTree(other, true); !hit {
 		t.Fatal("sensitivity rule did not match with presence mode enabled")
 	}
 	hitEvent := map[string]string{"Method": "GET", "Path": "/admin/users"}
-	if _, hit, _ := engine.matchTree(hitEvent, false); !hit {
+	if _, hit, _, _ := engine.matchTree(hitEvent, false); !hit {
 		t.Fatal("sensitivity rule did not match matching value with presence mode disabled")
 	}
 }

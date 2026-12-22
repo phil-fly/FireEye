@@ -209,6 +209,156 @@ FIREEYE_RULE_EXP_DIR="$(cd ../truth-rule/rule-v0.1.0 && pwd)" \
 See [the 2026-07-20 reference report](docs/rule-exp-verification-2026-07-20.md)
 for the current 1,514-rule baseline.
 
+## AC Prefilter (Lossless Regex Prescreening)
+
+FireEye ships an optional Aho-Corasick based prefilter that skips regex
+evaluation when the field value provably cannot match. It is a **lossless
+filter, not a second detection engine**: it can only prove that a regex *cannot*
+match, never that it does. Every excluded regex has a static necessary-condition
+proof; anything that cannot be proven safe falls back to the original regex
+path.
+
+Guarantees:
+
+- **Match equivalence.** For any event, `Detect`/`matchAll` results, rule
+  progress state, and error classification are identical with the prefilter on
+  or off. An AC exclusion is equivalent to the regex returning `(false, nil)`.
+- **Folded-literal soundness.** Case-insensitive (`(?i)`) literals are indexed
+  as `unicode.ToLower`-folded variants scanned against a folded copy of the
+  input. This mirrors regexp2 v1.11.4 exactly (both the parser and the runner
+  fold rune-by-rune with the same function), so folding introduces no gap.
+- **Conservative leaves.** Literals shorter than 2 bytes, longer than 64 bytes,
+  over the per-field pattern budget, on non-UTF-8-clean regex sources, or on
+  any unprovable node kind are treated as "may exist" (never used to exclude).
+- **Unsafe input fallback.** Values that are not valid UTF-8 skip the AC scan
+  entirely and run the original regex path.
+- **Atomic snapshot.** Indexes are built during rule-tree construction and
+  published read-only with the engine snapshot; a failed build disables the
+  prefilter for the affected field instead of blocking rule loading.
+- **Original execution order.** Candidate regexes still run in the original
+  `regexNode` order; only misses are skipped.
+
+Runtime controls:
+
+```go
+engine.SetPrefilterEnabled(false) // full fallback to the original path
+stats := engine.PrefilterStats()  // ACOutputCount, UniqueLiteralHitCount,
+                                  // UniqueCandidateCount, ACExcludedCount,
+                                  // TotalRegexChecks (prefilterable),
+                                  // OriginalRegexEligibleCount,
+                                  // RegexExecutedCount / RegexExecutedNanos,
+                                  // ACScanNanos
+```
+
+Metric scopes (important for reduction-rate math): `TotalRegexChecks` counts
+only regex conditions with a usable compiled AC condition (prefilterable
+opportunities). `OriginalRegexEligibleCount` counts every regex condition the
+original path would have executed — including unextractable, no-literal and
+fallback regexes — and is the correct denominator for the full reduction
+rate `R = ACExcludedCount / OriginalRegexEligibleCount`. `RegexExecutedCount`
+and `RegexExecutedNanos` count **every** entry into regexp2 — both the indexed
+fast path and the full-rule `verifyOK` re-check — and are engine-lifetime
+cumulative values; measure a workload as a before/after difference, never as
+a sum of per-event snapshots. `R_t = 1 - ΔRegexExecutedNanos(on) /
+ΔRegexExecutedNanos(off)`.
+
+Note: an AC-excluded regex is not executed, so it cannot emit its per-regex
+match-timeout observation. Match results are unaffected.
+
+### Global Budget (Resource Protection)
+
+The engine optionally bounds one `Detect`/`DetectAll` call with a **soft
+deadline** derived from the monotonic clock:
+
+```go
+engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
+```
+
+- **Detection budget ≠ request-level resource ceiling.** `GlobalBudget` bounds
+  the *detection* phase (preprocessing, candidate collection, regex
+  evaluation), not the total CPU/memory of a `Detect`/`DetectAll` call. In
+  particular the event's SHA256 cache key is computed *before* the budget
+  starts — cache infrastructure is not detection work — and is therefore not
+  bounded by `GlobalBudget`. For very large events (e.g. a 64 MB field whose
+  hash alone costs tens of ms) consider an input-size limit at the caller, or
+  disabling the positive cache, so hashing cannot bypass the budget's intent.
+  This is an explicit, documented boundary rather than a hidden omission.
+- A regex whose configured `MatchTimeout` exceeds the remaining budget is
+  never started; regexes already started may run up to their own
+  `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
+  The budget covers **all** field preprocessing: UTF-8 validation,
+  rune-wise case folding, the AC byte scans, scan-rule traversal and regex
+  evaluation each poll the deadline every 4 KiB (per rule for scan rules)
+  and abort promptly. Case folding streams from the input string into an
+  incrementally grown buffer, and the AC automaton scans the string by index
+  — neither copies the whole field before the first deadline check, so an
+  aborted pass allocates only about one chunk regardless of field size.
+  Any aborted preprocessing discards its partial literal-presence bitmap —
+  it can never be used to prove a literal absent. Candidate pre-collection
+  (exact-value buckets and the default bucket) is also budget-bounded: once
+  the deadline passes, already-collected hits are kept, unvisited candidates
+  stay unknown, and the run is flagged incomplete. Overshoot is therefore
+  bounded by the last started regex's `MatchTimeout` plus at most one 4 KiB
+  processing window, not by a fixed time allowance.
+- When the budget runs out, remaining regex conditions stay **unknown**: the
+  result is flagged `Incomplete` and must never be counted as a confirmed
+  miss. Already-determined matches are kept: candidates proven by their
+  index evidence alone (`guaranteed`) are returned even past the deadline,
+  because returning them starts no regex work — and they are never
+  re-verified by a full rule check that a tight remaining budget could
+  refuse. Exact-value hits for every field are collected before any AC
+  scan, so a confirmed hit cannot be starved by an expensive later field.
+  The counters distinguish the causes: `TimeoutCount` (regex RAN and hit
+  its own timeout), `SkippedRegexCount` (regex never started, budget too
+  small), `OtherErrorCount` (non-timeout match errors).
+- Incomplete results never enter the positive result cache: a detection
+  that returned `Incomplete=true` is re-evaluated on the next identical
+  event instead of being served as a "complete" cached hit.
+- A regex that hits its own single-regex timeout likewise flags
+  `Incomplete` — timeouts are never silently folded into a normal miss, a
+  timed-out condition can neither confirm a match nor poison an AND group,
+  and `Negate` inverts only determined outcomes (an unknown negated regex
+  never becomes a confirmed hit).
+- Shared `regexp2` instances are never mutated by the budget mechanism.
+
+### Equivalence Test Coverage
+
+`prefilter_test.go` verifies on/off equivalence over an adversarial event
+corpus covering 11 classes, each targeting a specific soundness trap:
+
+| # | Class | Example | Trap it guards against |
+|---|-------|---------|------------------------|
+| 1 | Case variants | `ABC` vs `abc` pattern `(?i)abc` | Folded-literal indexing |
+| 2 | Turkish dotted capital İ | `İstanbul` | `ToLower(İ)=='i'`, fold asymmetry |
+| 3 | Long s ſ | `ſ` vs pattern `(?i)s` | regexp2 does *not* match ſ; Go SimpleFold would |
+| 4 | Kelvin sign K (U+212A) | pattern `(?i)k` | ToLower(K)==k in regexp2 |
+| 5 | Fullwidth characters | `ＡＢＣ` | ToLower leaves fullwidth; no normalization allowed |
+| 6 | Precomposed vs combining | `é` (U+00E9) vs `e\u0301` | Unicode normalization must never happen |
+| 7 | Illegal UTF-8 | `string([]byte{0xff})` | Byte-level AC would diverge from rune semantics |
+| 8 | U+FFFD replacement char | pattern containing U+FFFD | Never indexed; forces original path |
+| 9 | Order mismatch | `def...abc` vs `abc.*def` | Contiguity of concatenation claims |
+| 10 | Long repetition floods | `strings.Repeat("a", 500)` | AC output volume / fail-chain cost |
+| 11 | Empty and absent fields | `""`, missing key | Skip semantics and zero-length scans |
+
+The same classes feed the randomized differential tests in `acextract/`
+(167k+ random pattern/input pairs, 49k+ real-rule corpus pairs, zero
+counterexamples).
+
+Equivalence tests run on **two fresh engines** (identical rules, isolated
+positive-result caches), so the AC-enabled run never rides the off run's
+cache. CI additionally runs a mandatory (never-skipped) equivalence gate
+over a committed synthetic corpus (`testdata/ci-rules-corpus.json`, SHA256
+pinned in `ci_corpus_test.go`); the real 2,303-rule fixture stays a local
+opt-in extra because it may contain customer-sensitive detection logic.
+
+**Performance acceptance boundary:** a green CI run proves the regression
+suite, race/equivalence gates and static analysis — it does **not** reproduce
+the performance figures below. `TestPerformanceAcceptance` skips when the
+2,303-rule real fixture is absent, so `R_t`, latency percentiles, CPU/RSS and
+automaton-memory numbers are **local opt-in measurements**, not CI-asserted
+results. `R_t = 99.2%` (report §25) was measured locally with that fixture;
+treat it as a local acceptance record rather than a CI guarantee.
+
 ## Development
 
 ```bash

@@ -38,11 +38,16 @@ type benchLibraryItem struct {
 	} `json:"groups"`
 }
 
-func loadRealworldRules(t testing.TB) []ThreatRule {
+// loadRealworldRulesOptional reads the local real-corpus fixture without
+// skipping (review round-2 P1-3): tests that must run regardless of the
+// fixture call this and decide on ok themselves. Only tests whose entire
+// purpose is the real corpus may use the skipping loadRealworldRules.
+func loadRealworldRulesOptional(t testing.TB) ([]ThreatRule, bool) {
 	t.Helper()
 	raw, err := os.ReadFile(realworldBenchFixturePath)
 	if err != nil {
-		t.Skipf("fixture %s not available: %v", realworldBenchFixturePath, err)
+		t.Logf("real-corpus fixture %s not available: %v", realworldBenchFixturePath, err)
+		return nil, false
 	}
 	var items []benchLibraryItem
 	if err := json.Unmarshal(raw, &items); err != nil {
@@ -69,6 +74,18 @@ func loadRealworldRules(t testing.TB) []ThreatRule {
 			EventType:  item.EventType,
 			Groups:     groups,
 		})
+	}
+	return rules, true
+}
+
+// loadRealworldRules loads the real-corpus fixture and skips the test when
+// it is absent. NEVER use it to gate tests that must also run in CI —
+// Skipf ends the test outright (review round-2 P1-3).
+func loadRealworldRules(t testing.TB) []ThreatRule {
+	t.Helper()
+	rules, ok := loadRealworldRulesOptional(t)
+	if !ok {
+		t.Skipf("fixture %s not available", realworldBenchFixturePath)
 	}
 	return rules
 }
@@ -144,13 +161,41 @@ func TestRealworldEngineSanity(t *testing.T) {
 	}
 }
 
+func benchPrefilterOn(b testing.TB, engine *Engine) {
+	if os.Getenv("FIREEYE_BENCH_PREFILTER") == "off" {
+		engine.SetPrefilterEnabled(false)
+	}
+}
+
 func BenchmarkRealworldDetect(b *testing.B) {
 	engine := newRealworldEngine(b)
+	benchPrefilterOn(b, engine)
 	events := realworldEvents()
 	for name, event := range events {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
+				engine.Detect(event)
+			}
+		})
+	}
+}
+
+// BenchmarkRealworldDetectCold measures full cold evaluations: the
+// positive-result cache is reset outside the timed section before every
+// iteration, so a matching event is never measured as a cache hit
+// (review 三.3).
+func BenchmarkRealworldDetectCold(b *testing.B) {
+	engine := newRealworldEngine(b)
+	benchPrefilterOn(b, engine)
+	events := realworldEvents()
+	for name, event := range events {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				engine.ResetMatchCache()
+				b.StartTimer()
 				engine.Detect(event)
 			}
 		})
