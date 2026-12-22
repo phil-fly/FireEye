@@ -45,8 +45,8 @@ const (
 // restriction to ASCII.
 type BoolExpr struct {
 	Op     BoolOp
-	Lit    []rune     // OpLiteral only; for Folded leaves already lowered
-	Folded bool       // OpLiteral only: eval against lowered input/output
+	Lit    []rune      // OpLiteral only; for Folded leaves already lowered
+	Folded bool        // OpLiteral only: eval against lowered input/output
 	Kids   []*BoolExpr // OpAnd / OpOr only
 }
 
@@ -85,6 +85,72 @@ func LowerInput(input string) string {
 	}
 	runes := []rune(input)
 	return string(FoldRunes(runes))
+}
+
+// lowerInputDeadlineCheckInterval bounds the bytes processed between stop
+// checks in LowerInputBounded (review round-3 P1-3): folding a multi-megabyte
+// field must obey the same global budget as the AC byte scan.
+const lowerInputDeadlineCheckInterval = 4096
+
+// LowerInputBounded is LowerInput with a periodic cancellation check. It is
+// byte-for-byte identical to LowerInput on completion (same ASCII fast path,
+// same rune-wise unicode.ToLower folding), so folded-leaf presence facts stay
+// sound. If stop returns true, folding aborts and completed=false is returned;
+// the caller MUST discard the result (an unfinished lowering cannot prove any
+// literal absent). stop may be nil for the unconditional path.
+func LowerInputBounded(input string, stop func() bool) (string, bool) {
+	if stop == nil {
+		return LowerInput(input), true
+	}
+	b := []byte(input)
+	allASCII := true
+	checked := 0
+	for i := 0; i < len(b); i++ {
+		if checked >= lowerInputDeadlineCheckInterval {
+			if stop() {
+				return "", false
+			}
+			checked = 0
+		}
+		if b[i] >= utf8.RuneSelf {
+			allASCII = false
+			break
+		}
+		checked++
+	}
+	if allASCII {
+		checked = 0
+		for i, c := range b {
+			if checked >= lowerInputDeadlineCheckInterval {
+				if stop() {
+					return "", false
+				}
+				checked = 0
+			}
+			if c >= 'A' && c <= 'Z' {
+				b[i] = c + ('a' - 'A')
+			}
+			checked++
+		}
+		return string(b), true
+	}
+	// Rune path: decode and fold in one pass, checking the deadline
+	// periodically. Equivalent to []rune(input) + FoldRunes + string.
+	runes := make([]rune, 0, len(input))
+	checked = 0
+	for i := 0; i < len(input); {
+		if checked >= lowerInputDeadlineCheckInterval {
+			if stop() {
+				return "", false
+			}
+			checked = 0
+		}
+		r, size := utf8.DecodeRuneInString(input[i:])
+		runes = append(runes, unicode.ToLower(r))
+		i += size
+		checked += size
+	}
+	return string(runes), true
 }
 
 func isAllASCII(s string) bool {

@@ -36,6 +36,12 @@ type matchExecution struct {
 	timeoutRegexCount   int64 // regex executions classified as match-timeout (single-regex timeout)
 	otherErrorCount     int64 // regex executions that failed with a non-timeout error
 
+	// metrics is set by engine-driven executions (matchTree/matchAll) so
+	// that EVERY regexp2 match — including the verifyOK full-rule re-check —
+	// is accounted once in the engine counters (review round-3 P2-2). It is
+	// nil for standalone/non-engine calls, which then skip accounting.
+	metrics *prefilterMetrics
+
 	incomplete bool // true when any regex condition ended unknown
 }
 
@@ -97,14 +103,16 @@ func (tm *Engine) matchRegexBudgeted(ex *matchExecution, re *regexp2.Regexp, val
 			return false, errBudgetExhausted
 		}
 	}
-	// Metric scope (review round-2 P2-1): count every regex condition that
-	// actually entered regexp2 on the indexed (prefilter-influenced) path.
+	// Exactly ONE accounting per regexp2 entry, scoped to the engine that
+	// owns this call (review round-3 P2-1: the previous code added twice
+	// whenever ex != nil, which is the normal engine path). The verifyOK
+	// full-rule re-check records its own entry via ex.metrics, so the
+	// counters cover ALL regexp2 work, not just this indexed path.
 	tm.pfMetrics.regexExecutedCount.Add(1)
 	start := time.Now()
 	matched, err := re.MatchString(value)
 	tm.pfMetrics.regexExecutedNanos.Add(int64(time.Since(start)))
 	if ex != nil {
-		tm.pfMetrics.regexExecutedCount.Add(1)
 		if err != nil {
 			if isMatchTimeoutError(err) {
 				ex.timeoutRegexCount++

@@ -366,6 +366,33 @@ func buildFieldPrefilter(rules []*regexNode, extractCache map[string]acextract.R
 	return fp
 }
 
+// validUTF8Bounded is utf8.ValidString with a periodic cancellation check
+// (review round-3 P1-3). A 64MB field must not force a full linear validation
+// after the budget has expired. Returns (valid, completed): completed=false
+// means stop fired and the validation result is UNKNOWN — the caller must
+// discard the scan and flag the run incomplete. stop may be nil.
+func validUTF8Bounded(s string, stop func() bool) (bool, bool) {
+	if stop == nil {
+		return utf8.ValidString(s), true
+	}
+	checked := 0
+	for i := 0; i < len(s); {
+		if checked >= acScanDeadlineCheckInterval {
+			if stop() {
+				return false, false
+			}
+			checked = 0
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			return false, true // genuinely invalid, validation completed
+		}
+		i += size
+		checked += size
+	}
+	return true, true
+}
+
 // fieldScan holds the per-request presence facts for one (fieldNode,
 // fieldValue) pair. It is request-local state and never shared.
 type fieldScan struct {
@@ -385,11 +412,34 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *
 	if fp == nil || !tm.prefilterOn.Load() {
 		return nil
 	}
-	if !utf8.ValidString(fieldValue) {
-		// Blocker item 2 admission rule: byte-level facts are unsound on
-		// invalid UTF-8 (regexp2 decodes invalid bytes to U+FFFD).
+	// One stop closure governs ALL preprocessing stages (review round-3
+	// P1-3): UTF-8 validation, rune-wise lowering and the AC byte scans.
+	// Previously only the automaton polled the deadline, so a huge field
+	// paid for a full linear validation + a full allocation before the
+	// first deadline check.
+	var stop func() bool
+	if ex != nil && ex.budgeted {
+		stop = func() bool { return ex.exhausted() }
+	}
+
+	// Admission rule: byte-level facts are unsound on invalid UTF-8
+	// (regexp2 decodes invalid bytes to U+FFFD). The validation itself is
+	// now interruptible. An aborted validation means validity is UNKNOWN:
+	// discard, flag incomplete, fall back to the original path.
+	valid, validCompleted := validUTF8Bounded(fieldValue, stop)
+	if !validCompleted {
+		ex.markIncomplete()
 		return nil
 	}
+	if !valid {
+		return nil
+	}
+	if ex.exhausted() {
+		// The deadline may have expired during validation itself.
+		ex.markIncomplete()
+		return nil
+	}
+
 	present := make([]bool, fp.leafCount)
 	uniqueHits := int64(0)
 	mark := func(leaves []int32) {
@@ -399,14 +449,6 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *
 				uniqueHits++
 			}
 		}
-	}
-	// Periodic deadline check during the scan (review round-2 P1-4): the
-	// automaton polls the execution deadline every
-	// acScanDeadlineCheckInterval bytes so a huge field over a large
-	// automaton cannot run unbounded past the global budget.
-	var stop func() bool
-	if ex != nil && ex.budgeted {
-		stop = func() bool { return ex.exhausted() }
 	}
 	aborted := false
 	// Per-automaton length gates (review P0-1): the sensitive automaton
@@ -430,8 +472,13 @@ func (tm *Engine) scanFieldPrefilter(fp *fieldPrefilter, fieldValue string, ex *
 		}
 	}
 	if !aborted && fp.folded != nil {
-		lowered := acextract.LowerInput(fieldValue)
-		if len(lowered) >= fp.folded.minLen {
+		// Round-3 P1-3: lowering is interruptible and byte-for-byte equals
+		// LowerInput on completion. An aborted lowering discards the whole
+		// scan (its result cannot prove any literal absent).
+		lowered, foldCompleted := acextract.LowerInputBounded(fieldValue, stop)
+		if !foldCompleted {
+			aborted = true
+		} else if len(lowered) >= fp.folded.minLen {
 			scanStart := time.Now()
 			outputs, completed := fp.folded.scan([]byte(lowered), func(id int32) {
 				mark(fp.foldPatLeaves[id])

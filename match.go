@@ -2,6 +2,7 @@ package fireeye
 
 import (
 	"strings"
+	"time"
 
 	"github.com/dlclark/regexp2"
 )
@@ -107,7 +108,15 @@ func verifyOK(rule Rule, ruleValue any, data string, ex *matchExecution) triStat
 			return triUnknown
 		}
 
+		start := time.Now()
 		ok, err := re.MatchString(data)
+		if ex != nil && ex.metrics != nil {
+			// Full-rule verification also enters regexp2 (review round-3
+			// P2-2): account it in the SAME engine counters so R_t covers
+			// every regexp2 execution, not just the indexed fast path.
+			ex.metrics.regexExecutedCount.Add(1)
+			ex.metrics.regexExecutedNanos.Add(int64(time.Since(start)))
+		}
 		if err != nil {
 			if ex != nil {
 				if isMatchTimeoutError(err) {

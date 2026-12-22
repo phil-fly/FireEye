@@ -383,3 +383,52 @@ matchTree 三处 `ruleCache.Store` 均增加 `!ex.incomplete` 守卫：任何被
 
 - 已完成：R_t 99.9%、R_full 99.6%、缓存冷 p50 提升 6.1–10.5×、AC 扫描摊销 ~6 µs/次、自动机常驻 ~4.6 MB、预算可中断扫描（P1-4）。
 - 未完成（后续优化，不影响无损证明与结果契约）：AC failure 链 output-link 优化（四.4）；4.9 综合启用阈值成本模型；output 链遍历放大场景的长尾 p99 优化。
+
+## 25. 第三轮审查修复（head 7a6315e，CI Run #17）
+
+审查基线：PR #2 第三轮（head 7a6315e22bc111c82a73d6e923b6cdce19e1a894）。上一轮三个 P0 与不完整结果缓存、CI 门禁修复均保留；本轮 4 项 P1 + 2 项 P2 统计缺陷全部修复。CI Run #17 的两个失败用例在本地因机器快而 PASS、在 CI 因慢而 FAIL——根因确认为缓存键 SHA256 占用检测预算的时序依赖，已结构性消除。
+
+### P1-1 缓存键计算移出检测预算
+
+`matchTree` 中 `generateCacheKey(event, sensitivityMode)` 移到 `ex := newMatchExecution(...)` **之前**：缓存键哈希属于缓存基础设施，不是规则检测工作。实测 64MB 字段的 SHA256 约 40ms，远超 25ms 预算；旧实现把它算在计时窗口内且早于候选收集，慢机器（CI）上预算在 Method=GET 候选收集前就耗尽，导致 guaranteed 命中被丢弃——这精确解释了 `matchAll`（不算缓存键）通过而 `DetectDetailed`（算缓存键）失败的现象。
+
+同时 `collectDirectCandidates` 改为两阶段：Phase A 对所有 primaryField 先收集 O(1) 的 exact-value 命中与 default 桶条目（不受预算约束），Phase B 才做预算门控的 AC 扫描/正则/scanRules。这给出**与时序无关的结构保证**：任何字段的昂贵 AC 扫描都不能饿死其他字段的已确定候选。
+
+回归：`TestCacheKeyHashNotChargedToBudget`（64MB+1ms，确定性的哈希超预算前提）、`TestExactHitsCollectedBeforeACScan`（白盒，预算已耗尽时 Phase A 仍产出 guaranteed 候选）、原 `TestBudgetExhaustionKeepsDeterminedHit` 三路径。
+
+### P1-2 直连路径不再二次验证已确定候选
+
+`matchTree` 直连候选循环把 `candidate.guaranteed` 判定移到预算门控之前，直接返回，不再调用 `candidate.rule.matchEx`。此前 guaranteed 正则候选虽在收集阶段已被 `matchRegexPrefiltered` 验证成功，候选循环仍整体重验规则；剩余预算不足 `MatchTimeout` 时 `verifyOK` 返回 triUnknown，把已确认命中反转成漏报。现在直连与分组路径语义一致。
+
+回归：`TestGuaranteedRegexNotReVerified`（regexp2 精确进入 1 次，证明无二次执行）、`TestGuaranteedRegexSurvivesTightRemainingBudget`（预算 150ms > MatchTimeout，首次正则成功后 64MB 扫描耗尽预算，命中仍保留且 Incomplete=true）。
+
+### P1-3 全部预处理纳入可中断流程
+
+新增 `acextract.LowerInputBounded`（与 `LowerInput` 逐字节一致，完成路径共享 ASCII 快路径与 rune-wise 折叠）与 `validUTF8Bounded`，二者每 4KiB 轮询 stop；`scanFieldPrefilter` 用同一个 stop 闭包覆盖 UTF-8 校验、大小写折叠、两轮 AC 扫描，任一阶段中止即丢弃整个 present bitmap、标记 Incomplete。`collectDirectCandidates` 的 scanRules 遍历补预算检查。预算超冲界限重定义为：**最后启动正则的 MatchTimeout + 至多一个 4KiB 处理窗口**，不再依赖"1ms 预算超到 2s 就算通过"的宽松断言。
+
+`TestGlobalBudgetInterruptsHugeACScan` 改用 Method=POST（无 guaranteed 命中，验证中断不确认命中），上界改为 `cacheKeyCost + 100ms`（先实测缓存键基线），可区分"真中断"与"全量扫描"。回归：`TestValidUTF8BoundedStopsAtDeadline`、`TestLowerInputBoundedMatchesLowerInput`（含 Ⱥ 增长、İ 缩短、多字节混合）。
+
+### P2-1 正则计数精确一次
+
+`resource.go` 删除 `ex != nil` 分支里重复的 `regexExecutedCount.Add(1)`（正常引擎路径 ex 恒非 nil，导致每次执行计两次）。回归：`TestRegexExecutedCountExactlyOnce`（单次进入恰好 +1）、`TestGuaranteedRegexNotReVerified`（guaranteed 命中恰好 +1）。
+
+### P2-2 R_t 统计口径修正
+
+两处缺陷：(1) `perf_acceptance_test.go` 把各事件的 `PrefilterStats()` 累计快照按事件相加，重复累加且受 map 遍历顺序影响；(2) `RegexExecutedNanos` 只包裹 `matchRegexBudgeted`，`matchEx → verifyOK` 的二次验证 re.MatchString 未计时。修复：工作量开始前/结束后各取一次累计快照，用差值作为总量（顺序无关）；`matchExecution` 增加 `metrics` 指针由 `matchTree`/`matchAll` 注入，`verifyOK` 的正则执行在同一计数器记账。
+
+**修正后的验收数据**（§24 的 99.9% 为旧错误口径，作废）：
+
+| 指标 | 修正值 | 口径 |
+|---|---|---|
+| R_t | **99.2%** | regex 耗时 4,278,766 µs (off) → 34,792 µs (on)，前后累计差值，含二次验证 |
+| R_full | 99.6% | excluded 407,100 / eligible 408,600 |
+| C_coverage | 100.0% | prefilterable 408,600 / eligible 408,600 |
+| RegexExecutedCount | 2,759（on 侧） | 全量 regexp2 进入次数，含 verifyOK 二次验证 |
+| AC 扫描 | 10,192 µs 总计（on 侧 regex 耗时的 29.3%） | 摊销 ~8.5 µs/次检测 |
+| 缓存冷 p50 提升 | 6.7–11.0× | 四事件，含 p95/p99（见测试日志） |
+
+R_t 从 99.9% 调整为 99.2%，原因是旧口径既重复累加累计快照、又漏掉二次验证耗时；修正后的 99.2% 是可复现、口径完整的结论。§24 的性能数字（延迟分位数、CPU/RSS、自动机内存）仍有效，仅 R_t 一项以本节为准。
+
+### 验证
+
+`go test ./... -count=1` 全绿；新增回归 `-count=3` 稳定；`go test -race .` 0 竞争；`go vet ./...` 干净。CI 门禁 `go test -run 'TestCICorpus' -v -count=1 .` 不跳过、真实执行 committed 220 条语料等价性。

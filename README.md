@@ -245,7 +245,9 @@ engine.SetPrefilterEnabled(false) // full fallback to the original path
 stats := engine.PrefilterStats()  // ACOutputCount, UniqueLiteralHitCount,
                                   // UniqueCandidateCount, ACExcludedCount,
                                   // TotalRegexChecks (prefilterable),
-                                  // OriginalRegexEligibleCount, RegexExecutedCount
+                                  // OriginalRegexEligibleCount,
+                                  // RegexExecutedCount / RegexExecutedNanos,
+                                  // ACScanNanos
 ```
 
 Metric scopes (important for reduction-rate math): `TotalRegexChecks` counts
@@ -253,8 +255,12 @@ only regex conditions with a usable compiled AC condition (prefilterable
 opportunities). `OriginalRegexEligibleCount` counts every regex condition the
 original path would have executed — including unextractable, no-literal and
 fallback regexes — and is the correct denominator for the full reduction
-rate `R = ACExcludedCount / OriginalRegexEligibleCount`; `RegexExecutedCount`
-counts regexes that actually entered regexp2 on the indexed path.
+rate `R = ACExcludedCount / OriginalRegexEligibleCount`. `RegexExecutedCount`
+and `RegexExecutedNanos` count **every** entry into regexp2 — both the indexed
+fast path and the full-rule `verifyOK` re-check — and are engine-lifetime
+cumulative values; measure a workload as a before/after difference, never as
+a sum of per-event snapshots. `R_t = 1 - ΔRegexExecutedNanos(on) /
+ΔRegexExecutedNanos(off)`.
 
 Note: an AC-excluded regex is not executed, so it cannot emit its per-regex
 match-timeout observation. Match results are unaffected.
@@ -268,22 +274,30 @@ deadline** derived from the monotonic clock:
 engine.SetGlobalBudget(500 * time.Millisecond) // 0 disables (default)
 ```
 
+- **Cache-key hashing is not detection work.** The event's SHA256 cache key
+  is computed *before* the budget starts, so a large event field cannot
+  consume the detection budget on cache infrastructure alone.
 - A regex whose configured `MatchTimeout` exceeds the remaining budget is
   never started; regexes already started may run up to their own
   `MatchTimeout` (default 100ms), which bounds the deadline overshoot.
-  The budget also covers field processing and AC scanning: once the
-  deadline has passed, remaining fields are not processed, the AC scan
-  polls the deadline every 4 KiB of input and aborts promptly, and an
-  aborted scan's partial literal-presence bitmap is **discarded** — it can
-  never be used to prove a literal absent.
+  The budget covers **all** field preprocessing: UTF-8 validation,
+  rune-wise case folding, the AC byte scans, scan-rule traversal and regex
+  evaluation each poll the deadline every 4 KiB (per rule for scan rules)
+  and abort promptly. Any aborted preprocessing discards its partial
+  literal-presence bitmap — it can never be used to prove a literal absent.
+  Overshoot is therefore bounded by the last started regex's `MatchTimeout`
+  plus at most one 4 KiB processing window, not by a fixed time allowance.
 - When the budget runs out, remaining regex conditions stay **unknown**: the
   result is flagged `Incomplete` and must never be counted as a confirmed
   miss. Already-determined matches are kept: candidates proven by their
   index evidence alone (`guaranteed`) are returned even past the deadline,
-  because returning them starts no regex work. The counters distinguish the
-  causes: `TimeoutCount` (regex RAN and hit its own timeout),
-  `SkippedRegexCount` (regex never started, budget too small),
-  `OtherErrorCount` (non-timeout match errors).
+  because returning them starts no regex work — and they are never
+  re-verified by a full rule check that a tight remaining budget could
+  refuse. Exact-value hits for every field are collected before any AC
+  scan, so a confirmed hit cannot be starved by an expensive later field.
+  The counters distinguish the causes: `TimeoutCount` (regex RAN and hit
+  its own timeout), `SkippedRegexCount` (regex never started, budget too
+  small), `OtherErrorCount` (non-timeout match errors).
 - Incomplete results never enter the positive result cache: a detection
   that returned `Incomplete=true` is re-evaluated on the next identical
   event instead of being served as a "complete" cached hit.

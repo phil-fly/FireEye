@@ -257,20 +257,32 @@ func TestScanFieldPrefilterDiscardsAbortedBitmap(t *testing.T) {
 	}
 }
 
-// TestGlobalBudgetInterruptsHugeACScan: with the P1-4 deadline polling the
-// detection returns promptly and stays honest (incomplete), instead of
-// grinding through the whole multi-megabyte field.
+// TestGlobalBudgetInterruptsHugeACScan: with the deadline polls covering all
+// preprocessing (UTF-8 validation, lowering, AC scan — review round-3 P1-3),
+// detection stops at the budget and stays honest (incomplete) instead of
+// grinding through the whole multi-megabyte field. No guaranteed hit exists
+// on this event (Method=POST), so an interrupted scan must NOT confirm a
+// match — the "keep determined hits" contract is validated separately by
+// TestBudgetExhaustionKeepsDeterminedHit.
 func TestGlobalBudgetInterruptsHugeACScan(t *testing.T) {
 	engine := newBudgetEngine(t, p1Rules())
 	engine.SetPrimaryFields([]string{"Method", "RawQuery"})
 	engine.SetGlobalBudget(time.Millisecond)
 
-	start := time.Now()
-	res := engine.DetectWithOptions(map[string]string{
-		"Method":   "GET",
+	// Cache-key SHA256 is cache infrastructure, deliberately OUTSIDE the
+	// detection budget (round-3 P1-1). Measure it once so the assertion can
+	// isolate detection cost instead of using a fixed generous ceiling.
+	event := map[string]string{
+		"Method":   "POST",                                // no exact-value hit -> no guaranteed candidate
 		"RawQuery": strings.Repeat("abcdefghij", 6400000), // 64 MB
-	}, DetectionOptions{})
-	elapsed := time.Since(start)
+	}
+	keyStart := time.Now()
+	_ = generateCacheKey(event, false)
+	keyCost := time.Since(keyStart)
+
+	detectStart := time.Now()
+	res := engine.DetectWithOptions(event, DetectionOptions{})
+	detectCost := time.Since(detectStart)
 
 	if res.Matched {
 		t.Fatal("oversized scan must not confirm a match")
@@ -278,12 +290,14 @@ func TestGlobalBudgetInterruptsHugeACScan(t *testing.T) {
 	if !res.Incomplete {
 		t.Fatal("P1-4: interrupted scan did not flag the run incomplete")
 	}
-	// Generous ceiling: without the periodic deadline check this scan takes
-	// tens of milliseconds of pure automaton work plus regex time; with the
-	// check it must stop near the budget. 2s leaves ample CI slack while
-	// still catching a regression to unbounded scanning.
-	if elapsed > 2*time.Second {
-		t.Fatalf("P1-4: AC scan did not stop at the deadline (elapsed %v)", elapsed)
+	// Detection work (everything after cache-key generation) must stop near
+	// the 1ms budget. Allow a fixed 100ms of CI slack on top of the measured
+	// cache-key cost — a regression to an unbounded 64MB AC scan adds tens of
+	// milliseconds of automaton work and blows through this bound, while the
+	// old 2s ceiling could not distinguish an interrupted scan from a full one.
+	if detectCost > keyCost+100*time.Millisecond {
+		t.Fatalf("P1-4: AC scan did not stop at the deadline (detect=%v, cacheKey=%v, budget=1ms)",
+			detectCost, keyCost)
 	}
 }
 

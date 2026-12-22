@@ -36,17 +36,14 @@ func (s latencySamples) pct(p float64) float64 {
 }
 
 type perfEventResult struct {
-	name          string
-	offP50        float64
-	offP95        float64
-	offP99        float64
-	onP50         float64
-	onP95         float64
-	onP99         float64
-	speedupP50    float64
-	regexNanosOff int64
-	regexNanosOn  int64
-	scanNanosOn   int64
+	name       string
+	offP50     float64
+	offP95     float64
+	offP99     float64
+	onP50      float64
+	onP95      float64
+	onP99      float64
+	speedupP50 float64
 }
 
 // TestPerformanceAcceptance produces the acceptance report per event over
@@ -100,6 +97,14 @@ func TestPerformanceAcceptance(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	ruBefore := getrusageNow()
 
+	// Regex-time counters are engine-lifetime CUMULATIVE values, not
+	// per-event deltas. Snapshot them ONCE before the workload and ONCE
+	// after; the difference is the total regexp2 time for all events
+	// (review round-3 P2-2: summing per-event snapshots double-counted).
+	// Event iteration order therefore cannot affect the aggregate.
+	regexNanosOffBefore := engines[false].PrefilterStats().RegexExecutedNanos
+	regexNanosOnBefore := engines[true].PrefilterStats().RegexExecutedNanos
+
 	results := make([]perfEventResult, 0, len(events))
 	for name, event := range events {
 		samples := map[bool]latencySamples{false: nil, true: nil}
@@ -112,16 +117,11 @@ func TestPerformanceAcceptance(t *testing.T) {
 				samples[on] = append(samples[on], float64(time.Since(start).Microseconds()))
 			}
 		}
-		stOn := engines[true].PrefilterStats()
-		stOff := engines[false].PrefilterStats()
 		results = append(results, perfEventResult{
 			name:   name,
 			offP50: samples[false].pct(50), offP95: samples[false].pct(95), offP99: samples[false].pct(99),
 			onP50: samples[true].pct(50), onP95: samples[true].pct(95), onP99: samples[true].pct(99),
-			speedupP50:    samples[false].pct(50) / samples[true].pct(50),
-			regexNanosOff: stOff.RegexExecutedNanos,
-			regexNanosOn:  stOn.RegexExecutedNanos,
-			scanNanosOn:   stOn.ACScanNanos,
+			speedupP50: samples[false].pct(50) / samples[true].pct(50),
 		})
 	}
 	ruAfter := getrusageNow()
@@ -129,12 +129,9 @@ func TestPerformanceAcceptance(t *testing.T) {
 	runtime.ReadMemStats(&after)
 
 	stOn := engines[true].PrefilterStats()
-	totalRegexOff := int64(0)
-	totalRegexOn := int64(0)
-	for _, r := range results {
-		totalRegexOff += r.regexNanosOff
-		totalRegexOn += r.regexNanosOn
-	}
+	stOff := engines[false].PrefilterStats()
+	totalRegexOff := stOff.RegexExecutedNanos - regexNanosOffBefore
+	totalRegexOn := stOn.RegexExecutedNanos - regexNanosOnBefore
 	rt := 1.0
 	if totalRegexOff > 0 {
 		rt = 1 - float64(totalRegexOn)/float64(totalRegexOff)

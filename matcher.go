@@ -282,6 +282,42 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 		entries = append(entries, pair)
 	}
 
+	// Phase A (round-3 P1-1): collect every O(1) exact-value hit and default
+	// bucket entry across ALL fields BEFORE any budget-consuming work. These
+	// are the candidates whose index evidence alone proves a hit; their
+	// collection cannot be starved by an expensive AC scan on a later field,
+	// so the deterministic-hit retention in matchTree always has a candidate
+	// to keep even when the budget is spent (no wall-clock assumption).
+	for _, fieldName := range primaryFields {
+		fieldNode, exists := tree.fieldNodes[fieldName]
+		if !exists {
+			continue
+		}
+		sourceFields := []string{fieldName}
+		if strings.Contains(fieldName, "|") {
+			sourceFields = strings.Split(fieldName, "|")
+		}
+		for _, sourceField := range sourceFields {
+			sourceField = strings.TrimSpace(sourceField)
+			if sourceField == "" {
+				continue
+			}
+			fieldValue, present := event[sourceField]
+			if !present || fieldValue == "" {
+				continue
+			}
+			if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
+				for _, rulePair := range valueNode.prioritizedRules {
+					appendUnique(rulePair)
+				}
+			}
+		}
+	}
+	for _, pair := range tree.defaultRulePairs {
+		appendUnique(pair)
+	}
+
+	// Phase B: budget-gated AC scan, regex verification and scan rules.
 	for _, fieldName := range primaryFields {
 		if ex.exhausted() {
 			// Budget covers field processing too (review P1-5): once the
@@ -306,11 +342,6 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 			fieldValue, present := event[sourceField]
 			if !present || fieldValue == "" {
 				continue
-			}
-			if valueNode, ok := fieldNode.valueNodes[fieldValue]; ok {
-				for _, rulePair := range valueNode.prioritizedRules {
-					appendUnique(rulePair)
-				}
 			}
 			// Phase-2 AC prefilter (see evaluatePendingRegex).
 			fp := fieldNode.prefilter
@@ -343,33 +374,43 @@ func (tm *Engine) collectDirectCandidates(event map[string]string, tree *ruleTre
 				}
 			}
 			for _, entry := range fieldNode.scanRules {
+				// Round-3 P1-3: scan-rule traversal is budget-gated too.
+				if ex.exhausted() {
+					ex.markIncomplete()
+					break
+				}
 				if scanRuleMatches(entry.pattern, fieldValue, sensitivityMode) {
 					appendUnique(entry.pair)
 				}
 			}
 		}
 	}
-	for _, pair := range tree.defaultRulePairs {
-		appendUnique(pair)
-	}
 	sortRulePairs(entries)
 	return entries
 }
 
 func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (ThreatRule, bool, int, *matchExecution) {
-	ex := newMatchExecution(tm.GlobalBudget())
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
-		return ThreatRule{}, false, 0, ex
+		return ThreatRule{}, false, 0, &matchExecution{}
 	}
 	tree := state.ruleTree
 	primaryFields := state.primaryFields
 
+	// Cache-key generation is cache infrastructure, NOT rule-detection work:
+	// do it BEFORE the detection budget starts (review round-3 P1-1). Hashing
+	// a multi-megabyte event field inside the timed window consumed the whole
+	// 25ms budget on slower CI machines before any candidate was collected,
+	// dropping already-determined hits. A cache hit needs no budget at all.
 	cacheKey := generateCacheKey(event, sensitivityMode)
 	if cachedRule, found := tree.ruleCache.Get(cacheKey); found {
 		tree.updateHitCount(cachedRule.ID)
-		return cachedRule, true, 1, ex
+		return cachedRule, true, 1, &matchExecution{}
 	}
+
+	// The budget clock starts only for actual detection work.
+	ex := newMatchExecution(tm.GlobalBudget())
+	ex.metrics = &tm.pfMetrics // full-rule regex re-checks account here (P2-2)
 
 	matchAttemptCount := 0
 	eventExistingFields := make(map[string]bool, len(event))
@@ -382,19 +423,25 @@ func (tm *Engine) matchTree(event map[string]string, sensitivityMode bool) (Thre
 		// filter anything, so verify the collected candidates directly
 		// (legacy behaviour, cheapest for small rule sets).
 		for _, candidate := range tm.collectDirectCandidates(event, tree, primaryFields, sensitivityMode, ex) {
-			if ex.exhausted() {
-				// Budget exhausted (review round-2 P1-1): index-proven
-				// candidates are kept — candidate.guaranteed means the
-				// indexed conditions alone confirm the hit, so returning it
-				// starts no regex work. Verification-needing candidates
-				// must not start new regex executions; they stay unknown.
-				// Keep scanning (cheap, no regex) for a later proven one.
-				ex.markIncomplete()
-				if candidate.guaranteed && candidate.rule.Enabled {
-					matchAttemptCount++
-					tree.updateHitCount(candidate.ruleID)
-					return *candidate.rule, true, matchAttemptCount, ex
+			if candidate.guaranteed && candidate.rule.Enabled {
+				// Round-3 P1-2: the candidate was ALREADY verified during
+				// collection (exact hit / AC-confirmed regex / matched scan
+				// rule). Decide it before the budget gate and never call
+				// matchEx again: a second verification can be budget-refused
+				// (MatchTimeout > remaining) and flip a confirmed hit into
+				// triUnknown. This mirrors the grouped path above.
+				matchAttemptCount++
+				tree.updateHitCount(candidate.ruleID)
+				if !ex.incomplete {
+					tree.ruleCache.Store(cacheKey, *candidate.rule)
 				}
+				return *candidate.rule, true, matchAttemptCount, ex
+			}
+			if ex.exhausted() {
+				// Verification-needing candidates must not start new regex
+				// executions once the budget is gone; they stay unknown and
+				// the run is flagged incomplete.
+				ex.markIncomplete()
 				continue
 			}
 			if !tm.checkRequiredFields(candidate.rule, eventExistingFields) {
@@ -509,6 +556,7 @@ func (tm *Engine) collectIndexedEntriesWithSensitivity(event map[string]string, 
 
 func (tm *Engine) matchAll(event map[string]string, sensitivityMode bool, maxMatches int) ([]ThreatRule, int, int, *matchExecution) {
 	ex := newMatchExecution(tm.GlobalBudget())
+	ex.metrics = &tm.pfMetrics // full-rule regex re-checks account here (P2-2)
 	state := tm.stateSnapshot()
 	if state == nil || state.ruleTree == nil {
 		return nil, 0, 0, ex
